@@ -32,6 +32,15 @@ You need JDK 21, Maven, a JSON file naming your servers and test callers, and a 
 
 State-changing probes need `--allow-state-changes` with the API's host name. Secrets come from environment variables or files. `bash examples/keycloak-admin/run.sh` shows it (with Docker) on an API this project did not write: Keycloak's own user administration.
 
+## Turn a live realm into code
+
+```bash
+./lab adopt --config shop.json --out shop   # GET requests only
+./lab tofu shop plan                        # 104 to import, 0 to add, change or destroy
+```
+
+`adopt` writes OpenTofu code for what you own and names what it cannot cover. In the [test](docs/adopt.md), using a read-only account, access stayed identical and no secret reached code, plan or state. Plan and state are always encrypted, with a passphrase or a Google KMS key behind your `gcloud` login. The Google path is untested live.
+
 ## Run the lab
 
 This also needs Terraform 1.11+ and local Docker 28+ with 3 GiB of memory.
@@ -66,4 +75,4 @@ flowchart LR
 
 It tests the callers and routes you list and cannot prove that no other path exists. It does not trace authorization policies or custom token mappers. The lab uses plain HTTP, development-mode Keycloak and an in-memory API. Keep it on your own machine.
 
-[Operating the lab](docs/operations.md) · [CI and secret handling](CI.md)
+[Adopting a realm](docs/adopt.md) · [Operating the lab](docs/operations.md) · [CI and secret handling](CI.md)

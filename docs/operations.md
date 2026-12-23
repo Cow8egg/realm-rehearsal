@@ -9,9 +9,12 @@
 | `./lab drill` | Run the baseline, the drift, five over-grants and every repair: 13 stages. Only the exact deviations and role paths in [faults.json](../faults.json) count as success. |
 | `./lab verify --config FILE` | Check servers that already run. See [your-realm.md](your-realm.md). |
 | `bash examples/keycloak-admin/run.sh` | Start an unrelated Keycloak and prove the previous command against it. |
+| `./lab adopt --config FILE --out DIR` | Turn a live realm into OpenTofu code. See [adopt.md](adopt.md). |
+| `./lab tofu DIR plan` or `apply` | Plan or apply that code with encrypted state. |
+| `python3 examples/adopt-realm/run.py` | Prove the previous two commands and search for leaked secrets. |
 | `./lab demo` | Prepare and run the drill. |
 | `./lab --help` | Show usage. Invalid usage exits 2. |
-| `bash ci/check.sh` | Run ShellCheck, Bash syntax, Spotless, Checkstyle, javac lint, Javadoc, Compose validation, Terraform formatting and validation, tests, the deployment drill and, without `kind`, the example. |
+| `bash ci/check.sh` | Run ShellCheck, Bash syntax, Spotless, Checkstyle, javac lint, Javadoc, Compose validation, Terraform formatting and validation, tests, the deployment drill and, without `kind`, both examples. |
 
 Append `kind` to any deployment command, including prepare and the CI script, to select Kubernetes. Prepare again after a source or dependency change. Use a fresh checkout for a new build. After preparation, verify and drill reuse local dependencies. The Bash entry point launches [the Java CLI](../src/main/java/lab/runner/Rehearsal.java). Run `mvn test` for HTTP tests with a local signing-key server and the plan and contract tests without Docker.
 
