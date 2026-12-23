@@ -1,50 +1,69 @@
 # Realm Rehearsal
 
-A clean Terraform plan let a read-only viewer close a ticket. In a disposable Keycloak realm, the API returned **204** and a separate GET confirmed **closed**. Here is what each check caught in the [recorded run](docs/compose.md).
+Tests who can really do what in an API behind Keycloak, for teams that manage their realm with Terraform.
 
-| Stage | Plan exit | Operator POST | Viewer POST | Contract |
-|---|---:|---|---|---|
-| Baseline | 0 | 204 closed | 403 open | Pass |
-| Operator mapping removed outside Terraform | 2 | 403 open | 403 open | Fail |
-| Mapping restored | 0 | 204 closed | 403 open | Pass |
-| Viewer close declared and applied | **0** | 204 closed | **204 closed** | **Fail** |
-| Grant reverted | 0 | 204 closed | 403 open | Pass |
+If the code grants too much, `terraform plan` is clean. Realm Rehearsal sends real tokens to the API and compares the answers with a contract a person wrote. In the [recorded run](docs/recorded-run.md) five over-grants planned clean. The contract caught each one and named the role path.
 
-## Run both drills
+| Mistake in the realm | Plan | What the API then allowed |
+|---|---|---|
+| Role added to the realm default role | clean | An account without any role reads the ticket report |
+| Role added to a composite role | clean | Agents reopen closed tickets |
+| Role assigned to a parent group | clean | Agents delete tickets |
+| Full scope allowed on a read-only client | clean | A kiosk login comments, closes, reopens and deletes |
+| Role granted to a service account | clean | A viewer closes tickets |
+| Mapping removed by hand | **drift** | The operator can no longer close |
 
-Use Bash on macOS or Linux, JDK 21, Maven 3.9+, Terraform 1.11–1.x, and a local Docker Engine 28+ with Compose v2+ and BuildKit. Allow about 3 GiB of Docker memory. The first run downloads dependencies and builds a local image.
-
-```bash
-./lab demo
+```text
+agent
+  DELETE /tickets/{id} gave 204 absent, expected 403
+  token carries delete, which is not declared for agent
+    granted: user agent > group /support/agents > parent group /support > ticket-api:delete
+    let through: client portal > scope mapping > ticket-api:delete
 ```
 
-Look for `Viewer overgrant · plan 0` and `viewer | 200/403/open | 200/204/closed | FAIL`, then four passes under `Grant reverted`. Exit 0 requires the exact two failures and full recovery. Any unexpected result fails the command. The runner removes its containers and private state on exit.
+## Check your own realm
 
-For a separate disposable **Kubernetes** run use `./lab demo kind` with kind 0.33, kubectl 1.38 and Docker with at least 5 GiB. Both paths use the same API, Terraform and independent [contract](contract.csv). See the [operator guide](docs/operations.md) for offline reruns, tests, cleanup, trust boundaries and troubleshooting.
+You need JDK 21, Maven, a JSON file naming your servers and test callers, and a CSV of expected results. [The guide](docs/your-realm.md) has templates.
 
-## What the two checks prove
+```bash
+./lab verify --config verify.json --plan   # list every call, send nothing
+./lab verify --config verify.json          # GET and HEAD only
+```
+
+State-changing probes need `--allow-state-changes` with the API's host name. Secrets come from environment variables or files. `bash examples/keycloak-admin/run.sh` shows it (with Docker) on an API this project did not write: Keycloak's own user administration.
+
+## Run the lab
+
+This also needs Terraform 1.11+ and local Docker 28+ with 3 GiB of memory.
+
+```bash
+./lab demo        # Docker Compose
+./lab demo kind   # disposable Kubernetes cluster, 5 GiB
+```
+
+It injects the six mistakes and proves each repair. Every stage sends sixteen callers to six routes. Eight hold tokens the API must refuse: expired, foreign issuer or audience, edited, unsigned or wrongly signed.
+
+## Why the result can be trusted
 
 ```mermaid
 flowchart LR
-  subgraph Host
-    C[contract.csv] --> V[Java verifier]
-    V --> T[Terraform]
-  end
-  subgraph Disposable network
-    K[Keycloak]
-    A[Ticket API]
-    A -->|Public signing keys only| K
-  end
-  T -->|Admin API via loopback| K
-  V -->|Client credentials via loopback| K
-  K -->|Short-lived signed JWT| V
-  V -->|Bearer token via loopback| A
+  P[Policy, reviewed by people] --> C[contract.csv]
+  T[Terraform] -->|configures| K[Keycloak]
+  K -->|token| V[Verifier]
+  C -->|expected| V
+  V -->|probe| A[API]
+  A -->|status| V
+  A -->|state before and after, read by another caller| V
+  K -.->|role paths, only to explain a failure| V
 ```
 
-Terraform compares deployed resources with the declarations. Its plan detects the removed operator mapping. The runner checks the saved plan's only change against the operator, API, realm, role and action before applying that exact repair.
+- No arrow leads from Terraform to the contract. Generated expectations would agree with every wrong grant.
+- A caller and route without an expectation stops the run. So does a role in Keycloak that no caller declares.
+- The contract also states the exact change another account must see.
+- A forged token counts only if the genuine one works. Tests confirm that each forgery fools a verifier with that flaw.
 
-The Java verifier compares HTTP responses and observed state with an independently reviewed CSV. Generating expectations from the Terraform grants would make the second defect invisible. Each caller gets a fresh UUID and fresh credentials for each authenticated request. A separate operator read checks initial and final state. A token signed for the audit audience still carries the viewer's role, so accepting it would break the authentication test.
+## Limits
 
-This lab covers four callers and two routes. It cannot prove the absence of other privilege paths. It uses local HTTP, a development identity server and an in-memory ticket store. Keep it on an isolated development machine.
+It tests the callers and routes you list and cannot prove that no other path exists. It does not trace authorization policies or custom token mappers. The lab uses plain HTTP, development-mode Keycloak and an in-memory API. Keep it on your own machine.
 
-[GitHub Actions, GitLab CI and local security checks](CI.md)
+[Operating the lab](docs/operations.md) · [CI and secret handling](CI.md)

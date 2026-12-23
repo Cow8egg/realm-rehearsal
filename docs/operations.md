@@ -5,15 +5,23 @@
 | Command | Effect |
 |---|---|
 | `./lab prepare` | Run Java tests, initialize locked providers, fetch images and build the ticket service. |
-| `./lab verify` | Start a new realm, apply the baseline and require plan exit 0 and four passes. |
-| `./lab drill` | Run the baseline, both defects and both repairs. Only the exact recorded deviations count as success. |
+| `./lab verify` | Start a new realm, apply the baseline and require plan exit 0 and all 96 rows to pass. |
+| `./lab drill` | Run the baseline, the drift, five over-grants and every repair: 13 stages. Only the exact deviations and role paths in [faults.json](../faults.json) count as success. |
+| `./lab verify --config FILE` | Check servers that already run. See [your-realm.md](your-realm.md). |
+| `bash examples/keycloak-admin/run.sh` | Start an unrelated Keycloak and prove the previous command against it. |
 | `./lab demo` | Prepare and run the drill. |
 | `./lab --help` | Show usage. Invalid usage exits 2. |
-| `bash ci/check.sh` | Run ShellCheck, Bash syntax, Spotless, Checkstyle, javac lint, Javadoc, Compose validation, Terraform formatting and validation, tests and the deployment drill. |
+| `bash ci/check.sh` | Run ShellCheck, Bash syntax, Spotless, Checkstyle, javac lint, Javadoc, Compose validation, Terraform formatting and validation, tests, the deployment drill and, without `kind`, the example. |
 
 Append `kind` to any deployment command, including prepare and the CI script, to select Kubernetes. Prepare again after a source or dependency change. Use a fresh checkout for a new build. After preparation, verify and drill reuse local dependencies. The Bash entry point launches [the Java CLI](../src/main/java/lab/runner/Rehearsal.java). Run `mvn test` for HTTP tests with a local signing-key server and the plan and contract tests without Docker.
 
-Terraform plan exit 0 means no proposed changes, 1 means error and 2 means changes. The Java CLI exits 1 on an unexpected outcome. Build or setup failures propagate their own nonzero code. Neither backend accepts a caller-supplied identity endpoint.
+Terraform plan exit 0 means no proposed changes, 1 means error and 2 means changes. The Java CLI exits 1 on an unexpected outcome. Build or setup failures propagate their own nonzero code. Neither backend accepts a caller-supplied identity endpoint. Only `verify --config` does, and it shares no state with the lab.
+
+## Changing the surface
+
+Callers, routes and roles live in [surface.json](../surface.json), expectations in [contract.csv](../contract.csv) and injected mistakes in [faults.json](../faults.json). No Java changes are needed. After adding a caller or a route the run stops until the contract has a row for each new combination. After adding a role in Terraform it stops until a caller declares that role. The runner copies only the Terraform module and lock file into its work directory, so Terraform cannot read the contract, and the verifier receives client secrets and two identifiers from Terraform but no grants.
+
+A new fault needs a branch in [main.tf](../terraform/main.tf) under the same name.
 
 ## Trust and data
 
@@ -21,9 +29,9 @@ Terraform plan exit 0 means no proposed changes, 1 means error and 2 means chang
 - Compose uses project labels and loopback port mappings. Kubernetes uses a fresh single-node kind cluster, dedicated kubeconfig, checked node and Pod labels, loopback port forwarding and a ClusterIP service for keys. Only the disposable cluster receives the two Pods. Neither Pod mounts a service account token. The API container runs as UID 10001 with a read-only root filesystem.
 - The canonical issuer is `http://127.0.0.1:<published-port>/realms/tickets`. The API matches that exact claim. It retrieves keys through the private `identity:8080` service so the container never has to resolve the host's loopback address. Discovery is checked by the host. A token cannot choose the key source.
 - Only the runner and Terraform need administration rights. The bootstrap password enters Keycloak over stdin and temporary shared memory. The provider receives it through its process environment. Avoid debug tracing, environment dumps and process inspection. The API receives neither this password nor service account secrets.
-- The [module](../terraform/main.tf) disables full scopes and interactive grants. Client role scope mappings intersect the roles assigned to each service account. The declared fault deliberately expands both for the viewer. The [server](../src/main/java/lab/api/Tickets.java) accepts only RS256 tokens with the correct issuer, lifetime and audience. Only `resource_access.ticket-api.roles` can authorize a request. Each unused UUID represents an open ticket. At most 1,024 closed UUIDs are retained per process.
+- The [module](../terraform/main.tf) disables full scopes and interactive grants. Client role scope mappings intersect the roles assigned to each account. The declared faults deliberately widen one or both. People use the password grant because the lab has no browser, and their shared password is generated for each run. The [server](../src/main/java/lab/api/Tickets.java) accepts only RS256 tokens with the correct issuer, lifetime and audience. Only `resource_access.ticket-api.roles` can authorize a request. Each unused UUID represents an open ticket. At most 1,024 changed tickets are retained per process. An account other than the one under test, `lead`, reads each ticket before and after the probe.
 - During preparation, Maven, Terraform, Docker and OS package tools contact their registries and mirrors. The API image build allows only runtime jars and API classes into its context. Package upgrades at build time mean two image builds may differ. The drill uses local services, a per-run directory under `target/` with mode 0700, and a memory-only Keycloak database. State, plans, credentials and kubeconfig are sensitive. Publish only the sanitized matrix.
-- A JWT remains usable until expiry if its signing key is cached. Removing a role does not revoke tokens already issued. Tokens last two minutes and the local verification key cache is configured for one minute. Unknown keys during an outage cannot establish authentication. A cached valid viewer token remains read-only. The [HTTP tests](../src/test/java/lab/api/TicketsTest.java) check this alongside invalid signatures, issuer and expiry.
+- A JWT remains usable until expiry if its signing key is cached. Removing a role does not revoke tokens already issued. Tokens last two minutes, ten seconds for `operator`, and the local verification key cache is configured for one minute. Unknown keys during an outage cannot establish authentication. A cached valid viewer token remains read-only. The [HTTP tests](../src/test/java/lab/api/TicketsTest.java) check this alongside invalid signatures, issuer and expiry.
 - Keycloak runs in development mode. The upstream identity image scan reported CVE-2026-91403. Use only disposable data, stay on loopback and review upstream patches before reuse. A kind control plane is privileged infrastructure inside Docker. Losing that node destroys this whole test environment.
 
 ## Diagnosis

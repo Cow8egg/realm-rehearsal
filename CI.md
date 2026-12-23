@@ -6,6 +6,10 @@ Git, curl, Docker, the documented build and test tools, and no deployment
 credentials. Destroy the VM after every job. Never share a Docker socket
 between projects or attach a trusted runner to untrusted contributions.
 
+The test workflow runs the lab once per backend. The Compose job then runs
+`examples/keycloak-admin/run.sh`, which starts its own Keycloak and requires
+each exit code of `./lab verify --config` in turn.
+
 Use a full clone. Run `bash ci/guard.sh` before committing and after tests.
 It checks reachable history, the index and working directory, including
 ignored files. Pass additional **dedicated** output directories as arguments.
