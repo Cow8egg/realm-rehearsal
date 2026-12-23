@@ -190,12 +190,12 @@ record Surface(
     return entry.getKey();
   }
 
-  private static String name(Settings item) {
+  static String name(Settings item) {
     if (!item.string().matches("[A-Za-z0-9._-]+")) throw item.error("unsupported realm name");
     return item.string();
   }
 
-  private static String origin(Settings item, UnaryOperator<String> environment, boolean http) {
+  static String origin(Settings item, UnaryOperator<String> environment, boolean http) {
     String value;
     if (item.node() != null && item.node().isObject()) {
       String variable = item.object("env").string("env");
@@ -221,7 +221,7 @@ record Surface(
     }
   }
 
-  private static Secret secret(Settings item) {
+  static Secret secret(Settings item) {
     if (item.node() != null && item.node().isString())
       throw item.error("holds a literal credential. Use {\"env\": NAME} or {\"file\": PATH}");
     item.object("env", "file");
@@ -230,7 +230,7 @@ record Surface(
     return new Secret(kind, item.string(kind));
   }
 
-  private static Caller caller(String name, Settings item, String realm, String audience) {
+  static Caller caller(String name, Settings item, String realm, String audience) {
     item.object();
     if (item.has("attack")) {
       String attack = item.string("attack");

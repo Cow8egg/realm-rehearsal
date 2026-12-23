@@ -9,6 +9,8 @@ import java.time.Duration;
 final class Http {
   record Reply(int status, String body, String location) {}
 
+  // One page of a large realm can be several megabytes.
+  private static final int LIMIT = 16 * 1024 * 1024;
   private final HttpClient client =
       HttpClient.newBuilder()
           .connectTimeout(Duration.ofSeconds(5))
@@ -21,9 +23,15 @@ final class Http {
   }
 
   Reply send(String url, String method, String type, String data, String token) throws Exception {
+    return send(url, method, type, data, token, null);
+  }
+
+  Reply send(String url, String method, String type, String data, String token, String accept)
+      throws Exception {
     var request = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(15));
     if (token != null) request.header("Authorization", "Bearer " + token);
     if (data != null) request.header("Content-Type", type);
+    if (accept != null) request.header("Accept", accept);
     var response =
         client.send(
             request
@@ -35,8 +43,8 @@ final class Http {
                 .build(),
             HttpResponse.BodyHandlers.ofInputStream());
     try (var stream = response.body()) {
-      var bytes = stream.readNBytes(1024 * 1024);
-      Problem.require(bytes.length < 1024 * 1024, "Response over 1 MiB");
+      var bytes = stream.readNBytes(LIMIT);
+      Problem.require(bytes.length < LIMIT, "Response over 16 MiB");
       return new Reply(
           response.statusCode(),
           new String(bytes, StandardCharsets.UTF_8),

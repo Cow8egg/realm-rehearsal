@@ -57,7 +57,9 @@ final class Tokens {
     if (caller.attack()) return forge(caller);
     if (caller.grant().equals("none")) return null;
     String token =
-        caller.grant().equals("bearer") ? caller.credential().read(environment) : request(caller);
+        caller.grant().equals("bearer")
+            ? caller.credential().read(environment)
+            : request(surface.keycloak(), caller, http, environment);
     if (caller.audience() != null) {
       var audience = new HashSet<String>();
       var claim = claims(token).path("aud");
@@ -83,7 +85,10 @@ final class Tokens {
     return token;
   }
 
-  private String request(Caller caller) throws Exception {
+  static String request(
+      String keycloak, Caller caller, Http http, UnaryOperator<String> environment)
+      throws Exception {
+    if (caller.grant().equals("bearer")) return caller.credential().read(environment);
     var form = new LinkedHashMap<String, String>();
     form.put("grant_type", caller.grant());
     form.put("client_id", caller.client());
@@ -97,7 +102,7 @@ final class Tokens {
     form.forEach((key, value) -> body.add(key + "=" + URLEncoder.encode(value, UTF_8)));
     var reply =
         http.send(
-            surface.keycloak() + "/realms/" + caller.realm() + "/protocol/openid-connect/token",
+            keycloak + "/realms/" + caller.realm() + "/protocol/openid-connect/token",
             "POST",
             "application/x-www-form-urlencoded",
             body.toString(),
