@@ -20,3 +20,8 @@ inspect already removed files, process memory, remote state or arbitrary
 binary formats. Keep sensitive jobs isolated and avoid logging credentials.
 If a real credential appears, stop publishing, revoke it, review affected
 history and logs privately, and rescan before release.
+
+The downloaded Keycloak 5.12.0 provider README contains three example
+client secrets. The worktree check verifies the entire upstream document
+against a fixed SHA-256 before accepting its exact cache path. A changed
+document fails. The history and index checks have no such exception.
