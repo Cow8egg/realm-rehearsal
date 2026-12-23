@@ -1,0 +1,18 @@
+# The realm to adopt. run.py seeds it over the admin API, so no secret is written to disk.
+services:
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.4@sha256:d6fa62cdbf02f731d58ecc23d26dc90d3696a7bd839d6452189ad19b454bb165
+    command: [start-dev]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: root
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${ROOT_PASSWORD:?}
+      KC_DB: dev-mem
+      KC_CACHE: local
+      JAVA_OPTS_KC_HEAP: -Xms64m -Xmx512m
+    ports:
+      - "127.0.0.1::8080"
+    # The test listens on the host to see which secrets Keycloak really uses.
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    mem_limit: 1152m

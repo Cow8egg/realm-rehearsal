@@ -34,7 +34,7 @@ for tree in . "$@"; do
   # Provider 5.12.0 ships three public client-secret examples. Scope this
   # exception to the published README bytes in the untracked provider cache.
   if [[ $tree == . ]]; then
-    for doc in terraform/.terraform/providers/registry.terraform.io/keycloak/keycloak/5.12.0/*/README.md; do
+    for doc in {terraform/.terraform/providers/registry.terraform.io,target/tofu/registry.opentofu.org}/keycloak/keycloak/5.12.0/*/README.md; do
       [[ -f $doc ]] || continue
       [[ ! -L $doc && $(shasum -a 256 "$doc" | cut -d' ' -f1) == 3e44c8cc53137de0209ad831f5bae06c4ee058617b2877f4cff39f1193132818 ]] || exit 1
       [[ ${doc%/*} =~ /(darwin|linux)_(arm64|amd64)$ ]] || exit 1
@@ -42,7 +42,7 @@ for tree in . "$@"; do
     cat >> "$scratch/rules.toml" <<'RULE'
 [[allowlists]]
 description = "Verified provider README with public examples"
-paths = ["^terraform/\\.terraform/providers/registry\\.terraform\\.io/keycloak/keycloak/5\\.12\\.0/(darwin|linux)_(arm64|amd64)/README\\.md$"]
+paths = ["^(terraform/\\.terraform/providers/registry\\.terraform\\.io|target/tofu/registry\\.opentofu\\.org)/keycloak/keycloak/5\\.12\\.0/(darwin|linux)_(arm64|amd64)/README\\.md$"]
 RULE
   fi
   gitleaks dir "${flags[@]}" "$tree"

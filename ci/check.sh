@@ -13,4 +13,8 @@ KEYCLOAK_URL=http://127.0.0.1:1 ./lab verify --config examples/keycloak-admin/ve
 terraform -chdir=terraform validate
 ./lab drill "$@"
 # The verifier alone, against servers the lab did not start.
-[[ ${1:-} == kind ]] || bash examples/keycloak-admin/run.sh
+if [[ ${1:-} != kind ]]; then
+  bash examples/keycloak-admin/run.sh
+  # Adoption as OpenTofu code, with a search for every secret of the realm.
+  python3 examples/adopt-realm/run.py
+fi
