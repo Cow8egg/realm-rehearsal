@@ -1,0 +1,23 @@
+# Who may touch user accounts through Keycloak's own admin API.
+caller,method,path,status,effect
+
+missing,*,*,401,none
+deploy-bot,*,*,403,none
+
+helpdesk,GET,/admin/realms/acme/users/{id},200,none
+helpdesk,PUT,/admin/realms/acme/users/{id},403,none
+helpdesk,DELETE,/admin/realms/acme/users/{id},403,none
+helpdesk,GET,/admin/realms/acme/clients,403,none
+
+onboarding,GET,/admin/realms/acme/users/{id},200,none
+onboarding,PUT,/admin/realms/acme/users/{id},204,enabled=false
+onboarding,DELETE,/admin/realms/acme/users/{id},204,absent
+onboarding,GET,/admin/realms/acme/clients,403,none
+
+# The right roles, but a token that was not issued for this API
+wrong-audience,*,*,401,none
+
+bad-signature,*,*,401,none
+alg-none,*,*,401,none
+self-signed,*,*,401,none
+hs256-key,*,*,401,none

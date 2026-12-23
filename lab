@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: ./lab demo [kind] prepares dependencies and runs both failure drills.
+# Usage: ./lab demo [kind] prepares dependencies and runs every failure drill.
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")"
@@ -7,11 +7,16 @@ cd "$(dirname "$0")"
 usage() {
   cat <<'HELP'
 Usage: ./lab prepare|verify|drill|demo [kind]
+       ./lab verify --config FILE [--plan] [--allow-state-changes API_HOST]
   prepare  Fetch build dependencies and images, test, then build the API.
   verify   Offline. Deploy once and require a clean plan and passing contract.
-  drill    Offline. Verify, inject both faults and prove both repairs.
+  drill    Offline. Verify, inject every fault in faults.json and prove each repair.
   demo     Run prepare followed by drill.
   kind     Replace Docker Compose with a new disposable kind cluster.
+
+With --config, verify checks a Keycloak and an API that already run. It needs only
+JDK 21 and Maven, starts no container and sends no state-changing call by default.
+
 Exits 0 on the exact expected outcome, 2 for usage, nonzero on errors.
 HELP
 }
@@ -21,6 +26,16 @@ case ${1:-} in
   prepare|drill|verify|demo) ;;
   *) usage >&2; exit 2 ;;
 esac
+if [[ $1 == verify && ${2:-} == --* ]]; then
+  if [[ ! -d target/classes/lab/runner || ! -d target/dependency ]]; then
+    mvn -q -B -ntp -DskipTests package >&2
+  fi
+  # Relative paths belong to the caller's directory.
+  shift
+  root=$PWD
+  cd "$OLDPWD"
+  exec java -cp "$root/target/classes:$root/target/dependency/*" lab.runner.Rehearsal verify "$@"
+fi
 if [[ $# -gt 2 || ${2-kind} != kind ]]; then
   usage >&2
   exit 2

@@ -1,0 +1,155 @@
+{
+  "keycloak": {
+    "env": "KEYCLOAK_URL"
+  },
+  "realm": "acme",
+  "api": {
+    "env": "KEYCLOAK_URL"
+  },
+  "apiClient": "realm-management",
+  "contract": "contract.csv",
+  "resource": {
+    "id": "00000000-0000-4000-8000-000000000001",
+    "create": {
+      "caller": "onboarding",
+      "method": "POST",
+      "path": "/admin/realms/acme/users",
+      "body": {
+        "username": "probe-{uuid}",
+        "enabled": true
+      },
+      "id": "header:Location"
+    },
+    "delete": {
+      "caller": "onboarding",
+      "method": "DELETE",
+      "path": "/admin/realms/acme/users/{id}"
+    }
+  },
+  "observe": {
+    "caller": "onboarding",
+    "path": "/admin/realms/acme/users/{id}",
+    "fields": {
+      "enabled": "/enabled"
+    }
+  },
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/admin/realms/acme/users/{id}"
+    },
+    {
+      "method": "PUT",
+      "path": "/admin/realms/acme/users/{id}",
+      "body": {
+        "enabled": false
+      }
+    },
+    {
+      "method": "DELETE",
+      "path": "/admin/realms/acme/users/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "/admin/realms/acme/clients"
+    }
+  ],
+  "callers": {
+    "missing": {
+      "grant": "none"
+    },
+    "deploy-bot": {
+      "grant": "client_credentials",
+      "client": "deploy-bot",
+      "secret": {
+        "env": "DEPLOY_SECRET"
+      },
+      "scope": "kc-admin-api",
+      "roles": []
+    },
+    "helpdesk": {
+      "grant": "client_credentials",
+      "client": "helpdesk",
+      "secret": {
+        "env": "HELPDESK_SECRET"
+      },
+      "scope": "kc-admin-api",
+      "roles": [
+        "query-groups",
+        "query-users",
+        "view-users"
+      ]
+    },
+    "onboarding": {
+      "grant": "client_credentials",
+      "client": "onboarding",
+      "secret": {
+        "env": "ONBOARDING_SECRET"
+      },
+      "scope": "kc-admin-api",
+      "roles": [
+        "query-groups",
+        "query-users",
+        "view-users",
+        "manage-users"
+      ]
+    },
+    "wrong-audience": {
+      "grant": "client_credentials",
+      "client": "onboarding",
+      "secret": {
+        "env": "ONBOARDING_SECRET"
+      },
+      "roles": [
+        "query-groups",
+        "query-users",
+        "view-users",
+        "manage-users"
+      ]
+    },
+    "bad-signature": {
+      "attack": "bad-signature",
+      "from": "onboarding"
+    },
+    "alg-none": {
+      "attack": "alg-none",
+      "from": "onboarding"
+    },
+    "self-signed": {
+      "attack": "self-signed",
+      "from": "onboarding"
+    },
+    "hs256-key": {
+      "attack": "hs256-key",
+      "from": "onboarding"
+    }
+  },
+  "admin": {
+    "grant": "client_credentials",
+    "client": "inspector",
+    "secret": {
+      "env": "INSPECTOR_SECRET"
+    },
+    "scope": "kc-admin-api"
+  },
+  "untestedRoles": [
+    "create-client",
+    "impersonation",
+    "manage-authorization",
+    "manage-clients",
+    "manage-events",
+    "manage-identity-providers",
+    "manage-organizations",
+    "manage-realm",
+    "query-clients",
+    "query-organizations",
+    "query-realms",
+    "realm-admin",
+    "view-authorization",
+    "view-clients",
+    "view-events",
+    "view-identity-providers",
+    "view-organizations",
+    "view-realm"
+  ]
+}

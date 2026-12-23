@@ -206,9 +206,11 @@ public final class Rehearsal {
    * prints sanitized HTTP observations to stdout. Exits 0 on the exact requested outcome, 1 on
    * operational or contract failure, 2 on bad usage.
    *
-   * @param args verify or drill, optionally followed by kind
+   * @param args verify or drill, optionally followed by kind, or verify --config FILE
    */
   public static void main(String[] args) {
+    if (args.length > 1 && args[0].equals("verify") && args[1].startsWith("--"))
+      System.exit(Verify.main(Arrays.copyOfRange(args, 1, args.length)));
     if (args.length < 1
         || args.length > 2
         || !Set.of("verify", "drill").contains(args[0])

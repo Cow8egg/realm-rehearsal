@@ -1,0 +1,124 @@
+{
+  "realm": "acme",
+  "enabled": true,
+  "sslRequired": "none",
+  "clients": [
+    {
+      "clientId": "helpdesk",
+      "secret": "${HELPDESK_SECRET}",
+      "serviceAccountsEnabled": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "publicClient": false,
+      "defaultClientScopes": [
+        "basic",
+        "roles"
+      ],
+      "optionalClientScopes": [
+        "kc-admin-api"
+      ]
+    },
+    {
+      "clientId": "onboarding",
+      "secret": "${ONBOARDING_SECRET}",
+      "serviceAccountsEnabled": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "publicClient": false,
+      "defaultClientScopes": [
+        "basic",
+        "roles"
+      ],
+      "optionalClientScopes": [
+        "kc-admin-api"
+      ]
+    },
+    {
+      "clientId": "deploy-bot",
+      "secret": "${DEPLOY_SECRET}",
+      "serviceAccountsEnabled": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "publicClient": false,
+      "defaultClientScopes": [
+        "basic",
+        "roles"
+      ],
+      "optionalClientScopes": [
+        "kc-admin-api"
+      ]
+    },
+    {
+      "clientId": "inspector",
+      "secret": "${INSPECTOR_SECRET}",
+      "serviceAccountsEnabled": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "publicClient": false,
+      "defaultClientScopes": [
+        "basic",
+        "roles"
+      ],
+      "optionalClientScopes": [
+        "kc-admin-api"
+      ]
+    }
+  ],
+  "users": [
+    {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "username": "reference",
+      "enabled": true
+    },
+    {
+      "username": "service-account-helpdesk",
+      "enabled": true,
+      "serviceAccountClientId": "helpdesk",
+      "realmRoles": [
+        "default-roles-acme"
+      ],
+      "clientRoles": {
+        "realm-management": [
+          "view-users"
+        ]
+      }
+    },
+    {
+      "username": "service-account-onboarding",
+      "enabled": true,
+      "serviceAccountClientId": "onboarding",
+      "realmRoles": [
+        "default-roles-acme"
+      ],
+      "clientRoles": {
+        "realm-management": [
+          "view-users",
+          "manage-users"
+        ]
+      }
+    },
+    {
+      "username": "service-account-deploy-bot",
+      "enabled": true,
+      "serviceAccountClientId": "deploy-bot",
+      "realmRoles": [
+        "default-roles-acme"
+      ]
+    },
+    {
+      "username": "service-account-inspector",
+      "enabled": true,
+      "serviceAccountClientId": "inspector",
+      "realmRoles": [
+        "default-roles-acme"
+      ],
+      "clientRoles": {
+        "realm-management": [
+          "view-users",
+          "view-clients",
+          "view-realm"
+        ]
+      }
+    }
+  ]
+}
