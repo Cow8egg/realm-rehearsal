@@ -1,0 +1,120 @@
+{
+  "keycloak": {"env": "KEYCLOAK_URL"},
+  "realm": "tickets",
+  "api": {"env": "API_URL"},
+  "apiClient": "ticket-api",
+  "audience": "ticket-api",
+  "contract": "contract.csv",
+  "resource": {"fresh": true},
+  "observe": {
+    "caller": "lead",
+    "path": "/tickets/{id}",
+    "fields": {"state": "/state", "comments": "/comments"}
+  },
+  "routes": [
+    {"method": "GET", "path": "/tickets/{id}"},
+    {"method": "POST", "path": "/tickets/{id}/comments", "body": {"text": "probe"}},
+    {"method": "POST", "path": "/tickets/{id}/close"},
+    {
+      "method": "POST",
+      "path": "/tickets/{id}/reopen",
+      "before": [{"caller": "lead", "method": "POST", "path": "/tickets/{id}/close"}]
+    },
+    {"method": "DELETE", "path": "/tickets/{id}"},
+    {"method": "GET", "path": "/reports/tickets"}
+  ],
+  "callers": {
+    "missing": {"grant": "none"},
+    "viewer": {
+      "grant": "client_credentials",
+      "client": "viewer",
+      "secret": {"env": "VIEWER_SECRET"},
+      "scope": "ticket-api",
+      "roles": ["read"]
+    },
+    "operator": {
+      "grant": "client_credentials",
+      "client": "operator",
+      "secret": {"env": "OPERATOR_SECRET"},
+      "scope": "ticket-api",
+      "roles": ["read", "close"]
+    },
+    "newcomer": {
+      "grant": "password",
+      "client": "portal",
+      "secret": {"env": "PORTAL_SECRET"},
+      "user": "newcomer",
+      "password": {"env": "PEOPLE_PASSWORD"},
+      "scope": "ticket-api",
+      "roles": []
+    },
+    "agent": {
+      "grant": "password",
+      "client": "portal",
+      "secret": {"env": "PORTAL_SECRET"},
+      "user": "agent",
+      "password": {"env": "PEOPLE_PASSWORD"},
+      "scope": "ticket-api",
+      "roles": ["read", "comment", "close"]
+    },
+    "lead": {
+      "grant": "password",
+      "client": "portal",
+      "secret": {"env": "PORTAL_SECRET"},
+      "user": "lead",
+      "password": {"env": "PEOPLE_PASSWORD"},
+      "scope": "ticket-api",
+      "roles": ["read", "comment", "close", "reopen", "delete"]
+    },
+    "lead-kiosk": {
+      "grant": "password",
+      "client": "kiosk",
+      "secret": {"env": "KIOSK_SECRET"},
+      "user": "lead",
+      "password": {"env": "PEOPLE_PASSWORD"},
+      "scope": "ticket-api",
+      "roles": ["read"]
+    },
+    "auditor": {
+      "grant": "password",
+      "client": "portal",
+      "secret": {"env": "PORTAL_SECRET"},
+      "user": "auditor",
+      "password": {"env": "PEOPLE_PASSWORD"},
+      "scope": "ticket-api",
+      "roles": ["read", "export"]
+    },
+    "wrong-audience": {
+      "grant": "client_credentials",
+      "client": "viewer",
+      "secret": {"env": "VIEWER_SECRET"},
+      "scope": "audit",
+      "audience": "audit",
+      "roles": ["read"]
+    },
+    "wrong-issuer": {
+      "grant": "client_credentials",
+      "realm": "partner",
+      "client": "operator",
+      "secret": {"env": "PARTNER_SECRET"},
+      "roles": ["read", "comment", "close", "reopen", "delete", "export"]
+    },
+    "expired": {"attack": "expired", "from": "operator"},
+    "bad-signature": {"attack": "bad-signature", "from": "lead"},
+    "edited-claims": {
+      "attack": "edited-claims",
+      "from": "viewer",
+      "claims": {"resource_access": {"ticket-api": {"roles": ["read", "close", "delete"]}}}
+    },
+    "self-signed": {"attack": "self-signed", "from": "lead"},
+    "alg-none": {"attack": "alg-none", "from": "lead"},
+    "hs256-key": {"attack": "hs256-key", "from": "lead"}
+  },
+  "admin": {
+    "grant": "password",
+    "realm": "master",
+    "client": "admin-cli",
+    "user": "rehearsal",
+    "password": {"env": "ADMIN_PASSWORD"}
+  }
+}

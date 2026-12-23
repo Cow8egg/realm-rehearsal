@@ -1,0 +1,61 @@
+{
+  "drift": {
+    "title": "Operator mapping removed outside Terraform",
+    "deviations": ["operator POST /tickets/{id}/close 403 none"],
+    "paths": ["no assignment, group or composite grants it"]
+  },
+  "direct": {
+    "title": "Close granted to the viewer service account",
+    "deviations": ["viewer POST /tickets/{id}/close 204 state=closed"],
+    "paths": [
+      "granted: user service-account-viewer > ticket-api:close",
+      "let through: client viewer > scope mapping > ticket-api:close"
+    ]
+  },
+  "default-role": {
+    "title": "Export added to the realm default role",
+    "deviations": [
+      "newcomer GET /reports/tickets 200 none",
+      "agent GET /reports/tickets 200 none",
+      "lead GET /reports/tickets 200 none"
+    ],
+    "paths": [
+      "granted: user newcomer > default role default-roles-tickets > ticket-api:export",
+      "granted: user agent > default role default-roles-tickets > ticket-api:export",
+      "granted: user lead > default role default-roles-tickets > ticket-api:export",
+      "let through: client portal > scope mapping > ticket-api:export"
+    ]
+  },
+  "composite": {
+    "title": "Reopen added to the composite role agent",
+    "deviations": ["agent POST /tickets/{id}/reopen 204 state=open"],
+    "paths": [
+      "granted: user agent > group /support/agents > role agent > ticket-api:reopen",
+      "let through: client portal > scope mapping > ticket-api:reopen"
+    ]
+  },
+  "group": {
+    "title": "Delete assigned to the parent group",
+    "deviations": ["agent DELETE /tickets/{id} 204 absent"],
+    "paths": [
+      "granted: user agent > group /support/agents > parent group /support > ticket-api:delete",
+      "let through: client portal > scope mapping > ticket-api:delete"
+    ]
+  },
+  "full-scope": {
+    "title": "Full scope allowed on the read-only kiosk client",
+    "deviations": [
+      "lead-kiosk POST /tickets/{id}/comments 201 comments=1",
+      "lead-kiosk POST /tickets/{id}/close 204 state=closed",
+      "lead-kiosk POST /tickets/{id}/reopen 204 state=open",
+      "lead-kiosk DELETE /tickets/{id} 204 absent"
+    ],
+    "paths": [
+      "granted: user lead > group /support/leads > role lead > role agent > ticket-api:comment",
+      "granted: user lead > group /support/leads > role lead > role agent > ticket-api:close",
+      "granted: user lead > group /support/leads > role lead > ticket-api:reopen",
+      "granted: user lead > group /support/leads > role lead > ticket-api:delete",
+      "let through: client kiosk > full scope allowed"
+    ]
+  }
+}

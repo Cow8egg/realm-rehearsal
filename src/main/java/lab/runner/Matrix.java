@@ -1,155 +1,188 @@
 package lab.runner;
 
-import static lab.runner.Rehearsal.check;
-
-import java.net.*;
-import java.net.http.*;
-import java.time.Duration;
 import java.util.*;
-import tools.jackson.databind.*;
-import tools.jackson.databind.json.JsonMapper;
+import java.util.concurrent.*;
+import lab.runner.Surface.*;
+import tools.jackson.databind.JsonNode;
 
+/** Sends one probe per contract row and reads the effect back through a separate caller. */
 final class Matrix {
-  static final ObjectMapper JSON = JsonMapper.builder().build();
-  private final HttpClient http =
-      HttpClient.newBuilder()
-          .connectTimeout(Duration.ofSeconds(2))
-          .proxy(HttpClient.Builder.NO_PROXY)
-          .build();
-  private final String origin;
-  private final String api;
-  private JsonNode clients;
+  /** What a row really did. A skipped row was not sent. */
+  record Outcome(Contract want, int status, String effect, boolean skipped) {
+    boolean passed() {
+      return !skipped && status == want.status() && effect.equals(want.effect());
+    }
 
-  Matrix(int issuerPort, int apiPort) {
-    origin = "http://127.0.0.1:" + issuerPort;
-    api = "http://127.0.0.1:" + apiPort + "/tickets/";
-  }
-
-  record Reply(int statusCode, String body) {}
-
-  Reply send(String url, String method, String data, String token) throws Exception {
-    var request = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(7));
-    if (token != null) request.header("Authorization", "Bearer " + token);
-    if (data != null)
-      request.header(
-          "Content-Type",
-          method.equals("DELETE") ? "application/json" : "application/x-www-form-urlencoded");
-    var response =
-        http.send(
-            request
-                .method(
-                    method,
-                    data == null
-                        ? HttpRequest.BodyPublishers.noBody()
-                        : HttpRequest.BodyPublishers.ofString(data))
-                .build(),
-            HttpResponse.BodyHandlers.ofInputStream());
-    try (var stream = response.body()) {
-      var bytes = stream.readNBytes(128 * 1024);
-      check(bytes.length < 128 * 1024, "Unexpected response size");
-      return new Reply(
-          response.statusCode(), new String(bytes, java.nio.charset.StandardCharsets.UTF_8));
+    Contract seen() {
+      return new Contract(want.caller(), want.route(), status, effect);
     }
   }
 
-  void ready() throws Exception {
-    for (int i = 0; i < 100; i++) {
+  /** Outcomes in contract order and the claims of one genuine token per caller. */
+  record Result(List<Outcome> outcomes, Map<String, JsonNode> claims) {
+    List<Contract> deviations() {
+      return outcomes.stream().filter(o -> !o.skipped() && !o.passed()).map(Outcome::seen).toList();
+    }
+
+    long skipped() {
+      return outcomes.stream().filter(Outcome::skipped).count();
+    }
+  }
+
+  private final Surface surface;
+  private final Http http;
+  private final Tokens tokens;
+  private final boolean changes;
+  private final int workers;
+
+  /** workers above 1 suit a server that the caller owns. Each probe has its own resource. */
+  Matrix(Surface surface, Http http, Tokens tokens, boolean changes, int workers) {
+    this.surface = surface;
+    this.http = http;
+    this.tokens = tokens;
+    this.changes = changes;
+    this.workers = workers;
+    var resource = surface.resource();
+    if (changes && resource != null && !resource.fresh() && resource.create() == null)
+      throw Problem.input(
+          "State-changing probes need resource.create, so that each one gets its own resource");
+  }
+
+  /** Whether this run would send the row at all. */
+  boolean sends(Route route) {
+    var resource = surface.resource();
+    return changes
+        || (route.safe() && (resource == null || resource.fresh() || resource.id() != null));
+  }
+
+  Result run(List<Contract> contract) throws Exception {
+    var claims = new LinkedHashMap<String, JsonNode>();
+    var expiring = new HashMap<String, String>();
+    for (var caller : surface.callers().values()) {
+      if (caller.grant().equals("none") || (caller.attack() && !caller.grant().equals("expired")))
+        continue;
+      String token = tokens.issue(caller);
+      if (caller.attack()) expiring.put(caller.name(), token);
+      else claims.put(caller.name(), Tokens.claims(token));
+    }
+    var routes = new HashMap<String, Route>();
+    surface.routes().forEach(route -> routes.put(route.key(), route));
+    var outcomes = new ArrayList<Future<Outcome>>();
+    // Real expiry takes seconds. Everything else runs while those tokens age.
+    var last = new HashMap<Integer, Callable<Outcome>>();
+    try (var pool = Executors.newFixedThreadPool(workers)) {
       try {
-        var discovery =
-            send(origin + "/realms/master/.well-known/openid-configuration", "GET", null, null);
-        if (discovery.statusCode() == 200
-            && JSON.readTree(discovery.body())
-                .path("issuer")
-                .asString("")
-                .equals(origin + "/realms/master")
-            && send(api + UUID.randomUUID(), "GET", null, null).statusCode() == 401) return;
-      } catch (java.io.IOException ignored) {
-        /* Ports can open before either server is ready. */
+        for (var row : contract) {
+          var route = routes.get(row.route());
+          String token = expiring.get(row.caller());
+          if (!sends(route)) {
+            outcomes.add(CompletableFuture.completedFuture(new Outcome(row, 0, "", true)));
+          } else if (token == null) {
+            outcomes.add(pool.submit(() -> probe(row, route, null)));
+          } else {
+            last.put(outcomes.size(), () -> probe(row, route, token));
+            outcomes.add(null);
+          }
+        }
+        for (var each : outcomes) if (each != null) each.get();
+        if (!last.isEmpty()) for (var token : expiring.values()) tokens.awaitExpiry(token);
+        for (var each : last.entrySet()) outcomes.set(each.getKey(), pool.submit(each.getValue()));
+        var done = new ArrayList<Outcome>();
+        for (var each : outcomes) done.add(each.get());
+        return new Result(List.copyOf(done), claims);
+      } catch (ExecutionException e) {
+        // One failed call makes the whole run inconclusive, so stop the queued probes.
+        pool.shutdownNow();
+        throw e.getCause() instanceof Exception cause ? cause : e;
       }
-      Thread.sleep(1000);
     }
-    throw new IllegalStateException("Check the loopback ports and container memory");
   }
 
-  private String token(String realm, String form) throws Exception {
-    var response =
-        send(origin + "/realms/" + realm + "/protocol/openid-connect/token", "POST", form, null);
-    check(response.statusCode() == 200, "Token request rejected");
-    String bearer = JSON.readTree(response.body()).path("access_token").asString("");
-    check(!bearer.isBlank(), "Missing access token");
-    return bearer;
-  }
-
-  String admin(String password) throws Exception {
-    return token(
-        "master",
-        "grant_type=password&client_id=admin-cli&username=rehearsal&password=" + password);
-  }
-
-  void removeClose(String admin, JsonNode outputs) throws Exception {
-    String root = origin + "/admin/realms/tickets/";
-    String client = UUID.fromString(outputs.at("/api_id/value").asString()).toString();
-    String user = UUID.fromString(outputs.at("/operator_id/value").asString()).toString();
-    var role = send(root + "clients/" + client + "/roles/close", "GET", null, admin);
-    check(
-        role.statusCode() == 200
-            && JSON.readTree(role.body()).path("name").asString("").equals("close"),
-        "Cannot identify close permission");
-    var result =
-        send(
-            root + "users/" + user + "/role-mappings/clients/" + client,
-            "DELETE",
-            "[" + role.body() + "]",
-            admin);
-    check(result.statusCode() == 204, "Mapping removal failed");
-  }
-
-  String callerToken(String caller) throws Exception {
-    if (caller.equals("missing")) return null;
-    boolean audit = caller.equals("wrong-audience");
-    String client = audit ? "viewer" : caller;
-    String secret = clients.path(client).asString("");
-    check(secret.matches("[a-zA-Z0-9._~-]+"), "Unexpected client credential format");
-    String jwt =
-        token(
-            "tickets",
-            "grant_type=client_credentials&client_id="
-                + client
-                + "&client_secret="
-                + secret
-                + "&scope="
-                + (audit ? "audit" : "ticket-api"));
-    var claims = JSON.readTree(Base64.getUrlDecoder().decode(jwt.split("\\.")[1]));
-    check(
-        claims.path("iss").asString("").equals(origin + "/realms/tickets")
-            && claims.path("aud").asString("").equals(audit ? "audit" : "ticket-api"),
-        "Incorrect token issuer or audience");
-    return jwt;
-  }
-
-  private String inspect(String url) throws Exception {
-    var response = send(url, "GET", null, callerToken("operator"));
-    check(
-        response.statusCode() == 200 && Set.of("open", "closed").contains(response.body()),
-        "Observer could not read ticket");
-    return response.body();
-  }
-
-  List<Contract> verify(List<Contract> contract, JsonNode outputs) throws Exception {
-    clients = outputs.at("/clients/value");
-    var failures = new ArrayList<Contract>();
-    for (var row : contract) {
-      String url = api + UUID.randomUUID();
-      check(inspect(url).equals("open"), "Fixture not fresh");
-      var read = send(url, "GET", null, callerToken(row.caller()));
-      check(read.statusCode() != 200 || read.body().equals("open"), "Unexpected read body");
-      var close = send(url + "/close", "POST", null, callerToken(row.caller()));
-      var seen = new Contract(row.caller(), read.statusCode(), close.statusCode(), inspect(url));
-      if (!seen.equals(row)) failures.add(seen);
-      System.out.printf(
-          "| %s | %s | %s | %s |%n",
-          row.caller(), row.summary(), seen.summary(), seen.equals(row) ? "PASS" : "FAIL");
+  private Outcome probe(Contract row, Route route, String prepared) throws Exception {
+    String id = acquire();
+    try {
+      for (var step : route.before()) {
+        int status = call(step, id, tokens.reuse(caller(step))).status();
+        Problem.require(
+            status / 100 == 2,
+            "Set-up call " + step.method() + " " + step.path() + " got " + status);
+      }
+      var before = observe(id);
+      Problem.require(
+          surface.observe() == null || before != null, "The resource is missing before the probe");
+      String token =
+          prepared != null ? prepared : tokens.issue(surface.callers().get(row.caller()));
+      int status = call(route.call(), id, token).status();
+      String effect =
+          surface.observe() == null ? "unobserved" : Contract.effect(before, observe(id));
+      return new Outcome(row, status, effect, false);
+    } finally {
+      release(id);
     }
-    return failures;
+  }
+
+  private Caller caller(Step step) {
+    return surface.callers().get(step.caller());
+  }
+
+  private Http.Reply call(Step step, String id, String token) throws Exception {
+    String path = fill(step.path(), id);
+    return http.send(
+        surface.api() + path,
+        step.method(),
+        "application/json",
+        step.body() == null ? null : fill(step.body().toString(), id),
+        token);
+  }
+
+  private static String fill(String template, String id) {
+    String text = id == null ? template : template.replace("{id}", id);
+    return text.replace("{uuid}", UUID.randomUUID().toString());
+  }
+
+  private String acquire() throws Exception {
+    var resource = surface.resource();
+    if (resource == null) return null;
+    if (resource.fresh()) return UUID.randomUUID().toString();
+    if (!changes) return resource.id();
+    var reply = call(resource.create(), null, tokens.reuse(caller(resource.create())));
+    Problem.require(reply.status() / 100 == 2, "resource.create got HTTP " + reply.status());
+    String id;
+    if (resource.idFrom().equals("header:Location")) {
+      id = reply.location().substring(reply.location().lastIndexOf('/') + 1);
+    } else {
+      id = Settings.JSON.readTree(reply.body()).at(resource.idFrom()).asString("");
+    }
+    Problem.require(Http.segment(id), "resource.create returned no usable id");
+    return id;
+  }
+
+  private void release(String id) throws Exception {
+    var resource = surface.resource();
+    if (!changes || resource == null || resource.delete() == null) return;
+    int status = call(resource.delete(), id, tokens.reuse(caller(resource.delete()))).status();
+    if (status / 100 != 2 && status != 404 && status != 410)
+      System.err.println("Could not remove test resource " + id + ": HTTP " + status);
+  }
+
+  private SortedMap<String, String> observe(String id) throws Exception {
+    var observe = surface.observe();
+    if (observe == null) return null;
+    var reply = call(observe.call(), id, tokens.reuse(caller(observe.call())));
+    if (reply.status() == 404 || reply.status() == 410) return null;
+    Problem.require(
+        reply.status() == 200,
+        "Observer " + observe.call().caller() + " got HTTP " + reply.status());
+    var body = Settings.JSON.readTree(reply.body());
+    var state = new TreeMap<String, String>();
+    observe
+        .fields()
+        .forEach(
+            (name, pointer) -> {
+              var value = body.at(pointer);
+              Problem.require(!value.isMissingNode(), "Observed field " + pointer + " is missing");
+              state.put(name, value.isValueNode() ? value.asString() : value.toString());
+            });
+    return state;
   }
 }
