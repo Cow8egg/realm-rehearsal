@@ -120,8 +120,10 @@ final class Verify {
       var rows = contract.stream().filter(row -> row.route().equals(route.key())).toList();
       System.out.printf(
           "%-9s %s x%d%n", matrix.sends(route) ? "Send" : "Skip", route.key(), rows.size());
+      if (every || matrix.sends(route)) {
+        for (var step : route.before()) System.out.println("            first " + describe(step));
+      }
       if (!every) continue;
-      for (var step : route.before()) System.out.println("            first " + describe(step));
       for (var row : rows)
         System.out.println("            " + row.caller() + " expects " + row.summary());
     }

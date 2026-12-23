@@ -44,6 +44,7 @@ class VerifyTest {
         realm + "/protocol/openid-connect/certs",
         x -> reply(x, 200, new JWKSet(key.toPublicJWK()).toString()));
     server.createContext(realm + "/protocol/openid-connect/token", this::token);
+    server.createContext("/admin/realms/r", this::admin);
     server.createContext("/items", this::api);
     server.start();
     write(true);
@@ -70,21 +71,52 @@ class VerifyTest {
       reply(x, tokenStatus == 200 ? 401 : tokenStatus, "{\"error\":\"unauthorized_client\"}");
       return;
     }
+    reply(x, 200, "{\"access_token\":\"" + mint() + "\"}");
+  }
+
+  private String mint() throws IOException {
     try {
+      var realmRoles = List.of("agent", "lead", "offline_access", "default-roles-r");
       var claims =
           new JWTClaimsSet.Builder()
               .subject("s")
               .claim("azp", "writer")
+              .claim("realm_access", Map.of("roles", realmRoles))
               .claim("resource_access", Map.of("api", Map.of("roles", List.of("write"))))
               .expirationTime(Date.from(Instant.now().plusSeconds(60)))
               .build();
       var jwt =
           new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.RS256).keyID("k1").build(), claims);
       jwt.sign(new RSASSASigner(key));
-      reply(x, 200, "{\"access_token\":\"" + jwt.serialize() + "\"}");
+      return jwt.serialize();
     } catch (JOSEException e) {
       throw new IOException(e);
     }
+  }
+
+  /** A realm where agent is granted only inside the composite lead, through a group. */
+  private void admin(HttpExchange x) throws IOException {
+    String agent = "{\"id\":\"r1\",\"name\":\"agent\"}";
+    String lead = "{\"id\":\"r2\",\"name\":\"lead\",\"composite\":true}";
+    String everyone = "{\"id\":\"r3\",\"name\":\"default-roles-r\",\"composite\":true}";
+    String offline = "{\"id\":\"r4\",\"name\":\"offline_access\"}";
+    String body =
+        switch (x.getRequestURI().toString().substring("/admin/realms/r".length())) {
+          case "" -> "{\"defaultRole\":{\"id\":\"r3\"}}";
+          case "/roles?max=1000" -> "[" + String.join(",", agent, lead, everyone, offline) + "]";
+          case "/users/s" -> "{\"username\":\"mia\"}";
+          case "/users/s/role-mappings" -> "{\"realmMappings\":[" + everyone + "]}";
+          case "/users/s/groups" -> "[{\"id\":\"g1\",\"path\":\"/staff\"}]";
+          case "/groups/g1" -> "{\"id\":\"g1\",\"path\":\"/staff\"}";
+          case "/groups/g1/role-mappings" -> "{\"realmMappings\":[" + lead + "]}";
+          case "/roles-by-id/r2/composites" -> "[" + agent + "]";
+          case "/roles-by-id/r3/composites" -> "[" + offline + "]";
+          case "/clients?clientId=writer" -> "[{\"id\":\"c1\",\"fullScopeAllowed\":false}]";
+          case "/clients/c1/scope-mappings" -> "{\"realmMappings\":[" + lead + "]}";
+          case "/clients/c1/default-client-scopes", "/clients/c1/optional-client-scopes" -> "[]";
+          default -> null;
+        };
+    reply(x, body == null ? 404 : 200, body == null ? "" : body);
   }
 
   /** A strict verifier, except for the single forgery named by accepts. */
@@ -272,5 +304,92 @@ class VerifyTest {
     assertEquals(3, verify());
     assertEquals(List.of(), calls);
     prints("0 of 12 rows sent");
+  }
+
+  private void edit(String from, String to) throws IOException {
+    var file = dir.resolve("v.json");
+    var text = Files.readString(file);
+    assertTrue(text.contains(from), from);
+    Files.writeString(file, text.replace(from, to));
+  }
+
+  /** Switches the file to realm roles and an admin caller. */
+  private void realmRoles(String declared, String untested) throws IOException {
+    edit("\"apiClient\": \"api\",", "\"untestedRoles\": [" + untested + "],");
+    edit("\"roles\": [\"write\"]", "\"roles\": [" + declared + "]");
+    edit(
+        "\"callers\": {",
+        "\"admin\": {\"grant\": \"client_credentials\", \"client\": \"inspector\","
+            + " \"secret\": {\"file\": \""
+            + dir.resolve("secret")
+            + "\"}}, \"callers\": {");
+  }
+
+  @Test
+  void realmRolesPassWhenDeclaredAndBuiltInRolesAreIgnored() throws Exception {
+    realmRoles("\"agent\", \"lead\"", "");
+    assertEquals(0, verify("--allow-state-changes", host()));
+  }
+
+  @Test
+  void anUndeclaredRealmRoleStopsTheRunBeforeAnyProbe() throws Exception {
+    realmRoles("\"lead\"", "");
+    assertEquals(2, verify("--allow-state-changes", host()));
+    prints("no caller declares: agent.");
+    assertEquals(List.of(), calls);
+  }
+
+  @Test
+  void aSurplusRealmRoleIsTracedThroughGroupAndComposite() throws Exception {
+    realmRoles("\"lead\"", "\"agent\"");
+    assertEquals(1, verify("--allow-state-changes", host()));
+    prints("token carries agent, which is not declared for writer");
+    prints("granted: user mia > group /staff > role lead > role agent\n");
+    prints("let through: client writer > scope mapping > role lead > role agent\n");
+  }
+
+  /** Replaces the client credentials with a token obtained elsewhere. */
+  private void bearer(String token, String role) throws IOException {
+    var file = Files.writeString(dir.resolve("token"), token + "\n");
+    edit("\"grant\": \"client_credentials\", \"client\": \"writer\",", "\"grant\": \"bearer\",");
+    edit(
+        "\"secret\": {\"file\": \"" + dir.resolve("secret") + "\"}, \"roles\": [\"write\"]",
+        "\"token\": {\"file\": \"" + file + "\"}, \"roles\": [\"" + role + "\"]");
+  }
+
+  @Test
+  void aBearerTokenIsUsedAsGiven() throws Exception {
+    bearer(mint(), "write");
+    tokenStatus = 500; // Keycloak must not be asked for one.
+    assertEquals(0, verify("--allow-state-changes", host()));
+    prints("12 of 12 rows sent, 0 deviate");
+  }
+
+  @Test
+  void aBearerTokenWhoseClaimsDifferFromItsDeclaredRolesFails() throws Exception {
+    bearer(mint(), "read");
+    assertEquals(1, verify("--allow-state-changes", host()));
+    prints("0 deviate");
+    prints("token carries write, which is not declared for writer");
+    prints("token lacks read, which is declared for writer");
+  }
+
+  @Test
+  void setUpCallsAreAnnouncedWheneverTheyWillBeSent() throws Exception {
+    String step = "first PUT /items/{id} as writer";
+    edit(
+        "{\"method\": \"PUT\", \"path\": \"/items/{id}\"}",
+        "{\"method\": \"PUT\", \"path\": \"/items/{id}\", \"before\":"
+            + " [{\"caller\": \"writer\", \"method\": \"PUT\", \"path\": \"/items/{id}\"}]}");
+    var contract = dir.resolve("c.csv");
+    Files.writeString(contract, Files.readString(contract).replace("done=true", "none"));
+    assertEquals(0, verify("--allow-state-changes", host()));
+    prints(step);
+    // One set-up call and one probe for each of the six PUT rows.
+    assertEquals(12, Collections.frequency(calls, "PUT"));
+    assertEquals(3, verify());
+    assertFalse(printed.toString(UTF_8).contains(step));
+    assertEquals(0, verify("--plan"));
+    prints(step);
   }
 }
