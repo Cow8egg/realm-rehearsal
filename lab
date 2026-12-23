@@ -7,15 +7,20 @@ cd "$(dirname "$0")"
 usage() {
   cat <<'HELP'
 Usage: ./lab prepare|verify|drill|demo [kind]
+       ./lab adopt --config FILE --out DIR
+       ./lab tofu DIR plan|apply [--allow-changes]
        ./lab verify --config FILE [--plan] [--allow-state-changes API_HOST]
   prepare  Fetch build dependencies and images, test, then build the API.
   verify   Offline. Deploy once and require a clean plan and passing contract.
   drill    Offline. Verify, inject every fault in faults.json and prove each repair.
   demo     Run prepare followed by drill.
+  adopt    Turn a live realm into OpenTofu code that imports it and changes nothing.
+  tofu     Plan or apply that code with encrypted state, behind your Google login.
   kind     Replace Docker Compose with a new disposable kind cluster.
 
 With --config, verify checks a Keycloak and an API that already run. It needs only
 JDK 21 and Maven, starts no container and sends no state-changing call by default.
+adopt and tofu also need OpenTofu 1.11 or later. adopt only reads.
 
 Exits 0 on the exact expected outcome, 2 for usage, nonzero on errors.
 HELP
@@ -23,18 +28,18 @@ HELP
 
 case ${1:-} in
   -h|--help) usage; exit 0 ;;
-  prepare|drill|verify|demo) ;;
+  prepare|drill|verify|demo|adopt|tofu) ;;
   *) usage >&2; exit 2 ;;
 esac
-if [[ $1 == verify && ${2:-} == --* ]]; then
+if [[ $1 == adopt || $1 == tofu || ($1 == verify && ${2:-} == --*) ]]; then
   if [[ ! -d target/classes/lab/runner || ! -d target/dependency ]]; then
     mvn -q -B -ntp -DskipTests package >&2
   fi
   # Relative paths belong to the caller's directory.
-  shift
   root=$PWD
   cd "$OLDPWD"
-  exec java -cp "$root/target/classes:$root/target/dependency/*" lab.runner.Rehearsal verify "$@"
+  exec java "-Dlab.cache=$root/target/tofu" \
+    -cp "$root/target/classes:$root/target/dependency/*" lab.runner.Rehearsal "$@"
 fi
 if [[ $# -gt 2 || ${2-kind} != kind ]]; then
   usage >&2

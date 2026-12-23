@@ -211,6 +211,7 @@ public final class Rehearsal {
   public static void main(String[] args) {
     if (args.length > 1 && args[0].equals("verify") && args[1].startsWith("--"))
       System.exit(Verify.main(Arrays.copyOfRange(args, 1, args.length)));
+    if (args.length > 0 && Set.of("adopt", "tofu").contains(args[0])) System.exit(Adopt.main(args));
     if (args.length < 1
         || args.length > 2
         || !Set.of("verify", "drill").contains(args[0])
