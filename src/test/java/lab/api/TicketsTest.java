@@ -81,23 +81,63 @@ class TicketsTest {
   }
 
   private HttpResponse<String> send(String bearer, boolean close) throws Exception {
+    return close ? send(bearer, "POST", ticket + "/close") : send(bearer, "GET", ticket);
+  }
+
+  private HttpResponse<String> send(String bearer, String method, String path) throws Exception {
     var builder =
-        HttpRequest.newBuilder(
-                URI.create("http://127.0.0.1:" + port + ticket + (close ? "/close" : "")))
-            .timeout(Duration.ofSeconds(6));
+        HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+            .timeout(Duration.ofSeconds(6))
+            .method(method, HttpRequest.BodyPublishers.noBody());
     if (bearer != null) builder.header("Authorization", "Bearer " + bearer);
-    if (close) builder.POST(HttpRequest.BodyPublishers.noBody());
     return http.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+  }
+
+  private static String ticket(String state, int comments) {
+    return "{\"state\":\"" + state + "\",\"comments\":" + comments + "}";
   }
 
   @Test
   void onlyTicketRolesCanChangeState() throws Exception {
     var viewer = sign(ISSUER, API, 60, key, "read");
-    assertEquals("open", send(viewer, false).body());
+    assertEquals(ticket("open", 0), send(viewer, false).body());
     assertEquals(403, send(viewer, true).statusCode());
-    assertEquals("open", send(viewer, false).body());
+    assertEquals(ticket("open", 0), send(viewer, false).body());
     assertEquals(204, send(sign(ISSUER, API, 60, key, "close"), true).statusCode());
-    assertEquals("closed", send(viewer, false).body());
+    assertEquals(ticket("closed", 0), send(viewer, false).body());
+  }
+
+  @Test
+  void everyRouteNeedsItsOwnPermission() throws Exception {
+    var routes = new LinkedHashMap<String, List<String>>();
+    routes.put("read", List.of("GET", ticket));
+    routes.put("comment", List.of("POST", ticket + "/comments"));
+    routes.put("close", List.of("POST", ticket + "/close"));
+    routes.put("reopen", List.of("POST", ticket + "/reopen"));
+    routes.put("export", List.of("GET", "/reports/tickets"));
+    routes.put("delete", List.of("DELETE", ticket));
+    for (var wanted : routes.entrySet()) {
+      var others = new ArrayList<>(routes.keySet());
+      others.remove(wanted.getKey());
+      var call = wanted.getValue();
+      var wrong = sign(ISSUER, API, 60, key, others.toArray(String[]::new));
+      assertEquals(403, send(wrong, call.get(0), call.get(1)).statusCode());
+      var right = sign(ISSUER, API, 60, key, wanted.getKey());
+      assertEquals(2, send(right, call.get(0), call.get(1)).statusCode() / 100);
+    }
+    var all = sign(ISSUER, API, 60, key, routes.keySet().toArray(String[]::new));
+    assertEquals(404, send(all, "GET", ticket).statusCode());
+    assertEquals(403, send(all, "PUT", ticket).statusCode());
+  }
+
+  @Test
+  void stateRulesHold() throws Exception {
+    var all = sign(ISSUER, API, 60, key, "read", "comment", "close", "reopen");
+    assertEquals(409, send(all, "POST", ticket + "/reopen").statusCode());
+    assertEquals(201, send(all, "POST", ticket + "/comments").statusCode());
+    assertEquals(204, send(all, "POST", ticket + "/close").statusCode());
+    assertEquals(409, send(all, "POST", ticket + "/comments").statusCode());
+    assertEquals(ticket("closed", 1), send(all, "GET", ticket).body());
   }
 
   @Test
@@ -109,7 +149,7 @@ class TicketsTest {
     assertEquals(401, send(sign(ISSUER, API, null, key, "close"), true).statusCode());
     var impostor = new RSAKeyGenerator(2048).keyID("test").generate();
     assertEquals(401, send(sign(ISSUER, API, 60, impostor, "close"), true).statusCode());
-    assertEquals("open", send(sign(ISSUER, API, 60, key, "read"), false).body());
+    assertEquals(ticket("open", 0), send(sign(ISSUER, API, 60, key, "read"), false).body());
   }
 
   @Test
@@ -122,7 +162,7 @@ class TicketsTest {
       var unknown = new RSAKeyGenerator(2048).keyID("unknown").generate();
       int status = send(sign(ISSUER, API, 60, unknown, "close"), true).statusCode();
       assertEquals(401, status);
-      assertEquals("open", send(viewer, false).body());
+      assertEquals(ticket("open", 0), send(viewer, false).body());
     } finally {
       offline = false;
     }
