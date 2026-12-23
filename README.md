@@ -36,7 +36,7 @@ State-changing probes need `--allow-state-changes` with the API's host name. Sec
 
 ```bash
 ./lab adopt --config shop.json --out shop   # GET requests only
-./lab tofu shop plan                        # 104 to import, 0 to add, change or destroy
+./lab tofu shop plan                        # 92 to import, 0 to add, change or destroy
 ```
 
 `adopt` writes OpenTofu code for what you own and names what it cannot cover. In the [test](docs/adopt.md), using a read-only account, access stayed identical and no secret reached code, plan or state. Plan and state are always encrypted, with a passphrase or a Google KMS key behind your `gcloud` login. The Google path is untested live.
