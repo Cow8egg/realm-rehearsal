@@ -11,4 +11,21 @@ if [[ -n ${CI:-} || ! -x $(command -v trivy || true) ]]; then
   tar -xzf "$scratch/tool.tgz" -C "$scratch" trivy
   export PATH="$scratch:$PATH"
 fi
-trivy fs --scanners vuln,misconfig --severity HIGH,CRITICAL --exit-code 1 .
+# Resolve through Maven once. Scan the actual runtime jars as well as the POM.
+# Recursive remote POM resolution by the scanner can exhaust Central's rate limit.
+mvn -B -ntp -DskipTests package
+test -n "$(find target/dependency -name '*.jar' -print -quit)"
+trivy fs --offline-scan --scanners vuln,misconfig --severity HIGH,CRITICAL --exit-code 1 .
+trivy rootfs --offline-scan --scanners vuln --severity HIGH,CRITICAL --exit-code 1 \
+  --format json --list-all-pkgs -o "$scratch/jars.json" target/dependency
+python3 - "$scratch/jars.json" <<'PYTHON'
+import json
+import sys
+from pathlib import Path
+
+results = json.loads(Path(sys.argv[1]).read_text())["Results"]
+packages = [pkg for target in results if target["Type"] == "jar" for pkg in target["Packages"]]
+if not any("spring-security" in pkg["Name"] for pkg in packages):
+    raise SystemExit("Trivy did not inventory the security libraries")
+print("Runtime Java packages checked:", len(packages))
+PYTHON
