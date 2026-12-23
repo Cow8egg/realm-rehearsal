@@ -1,0 +1,95 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: identity
+spec:
+  selector: {app: identity}
+  ports:
+    - {port: 8080, targetPort: 8080}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: identity
+  labels: {app: identity, demo: RUN_ID}
+spec:
+  automountServiceAccountToken: false
+  restartPolicy: Never
+  securityContext:
+    seccompProfile: {type: RuntimeDefault}
+    runAsNonRoot: true
+    runAsUser: 1000
+  containers:
+    - name: keycloak
+      image: realm-rehearsal-identity:RUN_ID
+      imagePullPolicy: Never
+      readinessProbe:
+        tcpSocket: {port: 8080}
+        periodSeconds: 2
+      securityContext:
+        readOnlyRootFilesystem: true
+        allowPrivilegeEscalation: false
+        capabilities: {drop: ["ALL"]}
+      resources:
+        requests: {cpu: 200m, memory: 512Mi}
+        limits: {cpu: "2", memory: 1152Mi}
+      env:
+        - {name: KC_BOOTSTRAP_ADMIN_USERNAME, value: rehearsal}
+        - {name: KC_HOSTNAME, value: "http://127.0.0.1:ISSUER_PORT"}
+        - {name: KC_CACHE, value: local}
+        - {name: KC_DB, value: dev-mem}
+        - {name: JAVA_OPTS_KC_HEAP, value: "-Xms64m -Xmx512m"}
+      command: ["/bin/bash", "-ec"]
+      args:
+        - |
+          until test -f /dev/shm/go; do sleep 0.3; done
+          read -r KC_BOOTSTRAP_ADMIN_PASSWORD < /dev/shm/start
+          rm /dev/shm/start
+          export KC_BOOTSTRAP_ADMIN_PASSWORD
+          # Development startup augments Quarkus. Keep those writes on disposable storage.
+          cp -R /opt/keycloak /runtime/keycloak
+          exec /runtime/keycloak/bin/kc.sh start-dev
+      volumeMounts:
+        - {name: runtime, mountPath: /runtime}
+        - {name: temp, mountPath: /tmp}
+  volumes:
+    - name: runtime
+      emptyDir: {sizeLimit: 700Mi}
+    - name: temp
+      emptyDir: {sizeLimit: 128Mi}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: tickets
+  labels: {app: tickets, demo: RUN_ID}
+spec:
+  automountServiceAccountToken: false
+  restartPolicy: Never
+  securityContext:
+    seccompProfile: {type: RuntimeDefault}
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+  containers:
+    - name: api
+      image: realm-rehearsal:demo
+      imagePullPolicy: Never
+      readinessProbe:
+        tcpSocket: {port: 8080}
+        periodSeconds: 2
+      securityContext:
+        readOnlyRootFilesystem: true
+        allowPrivilegeEscalation: false
+        capabilities: {drop: ["ALL"]}
+      resources:
+        requests: {cpu: 100m, memory: 192Mi}
+        limits: {cpu: "1", memory: 384Mi}
+      env:
+        - {name: ISSUER, value: "http://127.0.0.1:ISSUER_PORT/realms/tickets"}
+        - {name: KEYS, value: "http://identity:8080/realms/tickets/protocol/openid-connect/certs"}
+      volumeMounts:
+        - {name: temp, mountPath: /tmp}
+  volumes:
+    - name: temp
+      emptyDir: {sizeLimit: 32Mi}

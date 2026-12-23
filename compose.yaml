@@ -1,0 +1,43 @@
+services:
+  identity:
+    image: quay.io/keycloak/keycloak:26.8.4@sha256:d6fa62cdbf02f731d58ecc23d26dc90d3696a7bd839d6452189ad19b454bb165
+    labels:
+      lab.rehearsal.id: ${RUN_ID:?}
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: rehearsal
+      KC_HOSTNAME: http://127.0.0.1:${ISSUER_PORT:?}
+      KC_CACHE: local
+      KC_DB: dev-mem
+      JAVA_OPTS_KC_HEAP: -Xms64m -Xmx512m
+    entrypoint:
+      - /bin/bash
+      - -ec
+      - |
+        until test -f /dev/shm/go; do sleep 0.3; done
+        read -r KC_BOOTSTRAP_ADMIN_PASSWORD < /dev/shm/start
+        rm /dev/shm/start
+        export KC_BOOTSTRAP_ADMIN_PASSWORD
+        exec /opt/keycloak/bin/kc.sh start-dev
+    ports:
+      - "127.0.0.1:${ISSUER_PORT}:8080"
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    mem_limit: 1152m
+    logging: {driver: none}
+  tickets:
+    image: realm-rehearsal:demo
+    labels:
+      lab.rehearsal.id: ${RUN_ID:?}
+    user: "10001:10001"
+    environment:
+      ISSUER: http://127.0.0.1:${ISSUER_PORT}/realms/tickets
+      KEYS: http://identity:8080/realms/tickets/protocol/openid-connect/certs
+    ports:
+      - "127.0.0.1::8080"
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    mem_limit: 384m
+    logging: {driver: none}

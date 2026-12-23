@@ -1,0 +1,5 @@
+caller,read,close,state
+missing,401,401,open
+wrong-audience,401,401,open
+viewer,200,403,open
+operator,200,204,closed

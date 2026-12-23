@@ -1,0 +1,3 @@
+**
+!target/dependency/*.jar
+!target/classes/lab/api/*.class

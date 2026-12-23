@@ -1,0 +1,24 @@
+# Disposable Linux amd64 VM executor with Docker and the documented toolchain.
+variables:
+  GIT_DEPTH: "0"
+  GIT_STRATEGY: clone
+
+verify:
+  tags: [isolated-linux-amd64]
+  timeout: 35m
+  script:
+    - |
+      set -euo pipefail
+      scratch=$(mktemp -d)
+      finish() {
+        result=$?
+        trap - EXIT
+        bash ci/guard.sh || result=1
+        rm -rf -- "$scratch"
+        exit "$result"
+      }
+      trap finish EXIT
+      bash ci/guard.sh
+      bash ci/audit.sh
+      bash ci/check.sh
+      bash ci/check.sh kind

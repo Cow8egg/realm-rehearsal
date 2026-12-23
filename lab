@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Usage: ./lab demo [kind] prepares dependencies and runs both failure drills.
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")"
+
+usage() {
+  cat <<'HELP'
+Usage: ./lab prepare|verify|drill|demo [kind]
+  prepare  Fetch build dependencies and images, test, then build the API.
+  verify   Offline. Deploy once and require a clean plan and passing contract.
+  drill    Offline. Verify, inject both faults and prove both repairs.
+  demo     Run prepare followed by drill.
+  kind     Replace Docker Compose with a new disposable kind cluster.
+Exits 0 on the exact expected outcome, 2 for usage, nonzero on errors.
+HELP
+}
+
+case ${1:-} in
+  -h|--help) usage; exit 0 ;;
+  prepare|drill|verify|demo) ;;
+  *) usage >&2; exit 2 ;;
+esac
+if [[ $# -gt 2 || ${2-kind} != kind ]]; then
+  usage >&2
+  exit 2
+fi
+endpoint=${DOCKER_HOST:-$(docker context inspect --format '{{.Endpoints.docker.Host}}')}
+[[ $endpoint == unix://* ]] || { echo 'Select a local Unix Docker socket.' >&2; exit 1; }
+export DOCKER_HOST="$endpoint"
+unset DOCKER_CONTEXT
+
+fetch() {
+  docker image inspect "$1" >/dev/null 2>&1 || docker pull "$1"
+}
+
+action=$1
+shift
+if [[ $action == prepare || $action == demo ]]; then
+  mvn -B -ntp -DfailIfNoTests=true package
+  terraform -chdir=terraform init -input=false -lockfile=readonly
+  fetch "$(awk '/image: quay.io\/keycloak\// {print $2}' compose.yaml)"
+  if [[ ${1:-} == kind ]]; then
+    fetch "$(awk -F '"' '/"kindest\/node:/ {print $2}' src/main/java/lab/runner/Cluster.java)"
+  fi
+  docker build --load --provenance=false -t realm-rehearsal:demo .
+  [[ $action == prepare ]] && exit 0
+  action=drill
+fi
+if [[ ! -d terraform/.terraform/providers || ! -d target/dependency ]]; then
+  echo 'Run ./lab prepare first.' >&2
+  exit 1
+fi
+exec java -cp 'target/classes:target/dependency/*' lab.runner.Rehearsal "$action" "$@"
