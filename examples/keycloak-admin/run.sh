@@ -7,13 +7,15 @@ umask 077
 cd "$(dirname "$0")"
 project="rr-example-$(openssl rand -hex 6)"
 output=$(mktemp)
+undecided=$(mktemp)
+config=$PWD/verify.json
 for name in ROOT_PASSWORD HELPDESK_SECRET ONBOARDING_SECRET DEPLOY_SECRET INSPECTOR_SECRET; do
   export "$name=$(openssl rand -hex 24)"
 done
 compose() { docker compose -p "$project" "$@"; }
 finish() {
   compose down -v -t 3 >/dev/null 2>&1 || echo "Remove project $project by hand" >&2
-  rm -f -- "$output"
+  rm -f -- "$output" "$undecided"
 }
 trap finish EXIT
 trap 'exit 130' INT TERM
@@ -38,7 +40,7 @@ expect() {
   local wanted=$1 title=$2 status=0
   shift 2
   printf '\n## %s\n\n' "$title"
-  ../../lab verify --config "$PWD/verify.json" "$@" >"$output" 2>&1 || status=$?
+  ../../lab verify --config "$config" "$@" >"$output" 2>&1 || status=$?
   cat "$output"
   echo "exit $status"
   [[ $status == "$wanted" ]] || { echo "Expected exit $wanted." >&2; exit 1; }
@@ -48,6 +50,13 @@ kcadm() { compose exec -T keycloak /opt/keycloak/bin/kcadm.sh "$@"; }
 expect 3 'Default: read-only'
 expect 2 'Opt-in for a different host' --allow-state-changes production.example.test
 expect 0 'Whole contract' --allow-state-changes "$api"
+
+# The realm has an impersonation role. Pretend nobody has decided how to treat it.
+sed -e '/"impersonation",/d' -e "s|\"contract.csv\"|\"$PWD/contract.csv\"|" verify.json >"$undecided"
+config=$undecided
+expect 2 'A live role that no caller declares' --allow-state-changes "$api"
+grep -qF 'no caller declares: impersonation.' "$output"
+config=$PWD/verify.json
 
 # The password goes over stdin into the disposable container, not into an argument list.
 compose exec -T keycloak bash -c 'read -r KC_CLI_PASSWORD; export KC_CLI_PASSWORD
