@@ -1,5 +1,7 @@
 """Builds a realm with every kind of secret Keycloak stores. All values are generated per run."""
 
+import base64
+import hashlib
 import json
 import secrets
 import subprocess
@@ -7,6 +9,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 
 
 class Keycloak:
@@ -70,6 +73,50 @@ def canary(name):
 def private_key():
     command = ["openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048"]
     return subprocess.run(command, check=True, capture_output=True, text=True).stdout
+
+
+def free_texts():
+    """Secrets that only their looks give away. They sit under harmless names, where people paste them."""
+    def part(node):
+        return base64.urlsafe_b64encode(json.dumps(node).encode()).decode().rstrip("=")
+
+    word = secrets.token_urlsafe
+    return {
+        "realm attribute": secrets.token_hex(24),
+        "realm title": word(33),
+        "client link": word(33),
+        "client description": "Kx7" + secrets.token_hex(5) + "!",
+        "client attribute": word(33),
+        "client scope description": ".".join((part({"alg": "HS256"}), part({"sub": "mia"}), word(33))),
+        "role attribute": "gh" + "p_" + secrets.token_hex(18),
+        "role description": "AK" + "IA" + base64.b32encode(secrets.token_bytes(10)).decode(),
+        "group attribute": "xox" + "b-" + "-".join(str(secrets.randbelow(10**12)) for _ in range(2)) + "-" + word(33),
+        "group name": base64.b64encode(secrets.token_bytes(33)).decode().replace("/", "a"),
+        "organization attribute": base64.b64encode(secrets.token_bytes(32)).decode(),
+        "claim mapper": private_key(),
+        "partner mapper": "sk_" + "live_" + secrets.token_hex(16),
+        "directory mapper": word(33),
+        "flow setting": word(33),
+        "partner address": "pw" + secrets.token_hex(6),
+        "text name": word(33),
+        "login text": "hv" + "s." + word(33),
+    }
+
+
+def ordinary():
+    """Values that look odd and are no secrets. They have to be in the code."""
+    public = subprocess.run(["openssl", "pkey", "-pubout"], input=private_key(), check=True,
+                            capture_output=True, text=True).stdout
+    return {
+        "tenant": str(uuid.uuid4()),
+        "build": hashlib.sha256(secrets.token_bytes(8)).hexdigest(),
+        "partner.key": public,
+        "help": "https://help.example.test/search?page=2&lang=de&topic=password-reset",
+        "scopes": "openid profile email offline_access urn:example:params:orders:read-only",
+        "analytics": f"{secrets.randbelow(10**12)}-" + secrets.token_hex(16) + ".apps.googleusercontent.com",
+        "theme": "corporate_identity_theme_with_large_buttons",
+        "hint": "Passwort vergessen? Bitte die Personalabteilung fragen.",
+    }
 
 
 def seed(kc, sink):
@@ -222,3 +269,73 @@ def seed(kc, sink):
         "name": "northwind", "alias": "northwind", "domains": [{"name": "northwind.example.test"}]})
     kc.call("POST", acme + "/users", {"username": "mia", "enabled": True, "groups": ["/staff/leads"]})
     return secret
+
+
+def paste(kc):
+    """Puts secrets and look-alikes into free text all over the realm. Returns both, and the
+    random value of a client attribute that the owner declares to be no secret."""
+    acme, text, plain, declared = "/acme", free_texts(), ordinary(), secrets.token_hex(20)
+
+    def change(path, edit):
+        node = kc.get(acme + path)
+        edit(node)
+        kc.call("PUT", acme + path, node)
+
+    def find(path, key, value):
+        return next(each["id"] for each in kc.get(acme + path) if each.get(key) == value)
+
+    change("", lambda realm: (
+        realm["attributes"].update({"reporting": text["realm attribute"], "support.tenant": plain["tenant"]}),
+        realm.update(displayNameHtml=f'<img src="https://cdn.example.test/logo?sig={text["realm title"]}">')))
+    portal = "/clients/" + find("/clients", "clientId", "portal")
+    change(portal, lambda client: (
+        client.update(baseUrl=f"https://portal.example.test/start?invite={text['client link']}",
+                      description=f"Test login: demo, password: {text['client description']}"),
+        client["attributes"].update({"legacy": text["client attribute"], "partner.key": plain["partner.key"],
+                                     "help": plain["help"]})))
+    change("/clients/" + find("/clients", "clientId", "spa"), lambda client: (
+        client.update(baseUrl=plain["help"]),
+        client["attributes"].update({"release": declared, "analytics": plain["analytics"]})))
+    kc.call("POST", f"{acme}{portal}/protocol-mappers/models", {
+        "name": "partner-access", "protocol": "openid-connect", "protocolMapper": "oidc-hardcoded-claim-mapper",
+        "config": {"claim.name": "partner", "claim.value": text["claim mapper"], "access.token.claim": "true"}})
+    change("/client-scopes/" + find("/client-scopes", "name", "orders"), lambda scope: scope.update(
+        description="Example: " + text["client scope description"]))
+
+    clerk = "/roles-by-id/" + kc.get(acme + "/roles/clerk")["id"]
+    change(clerk, lambda role: (
+        role.update(description="Upload with " + text["role description"]),
+        role["attributes"].update({"upload": [text["role attribute"]], "scopes": [plain["scopes"]]})))
+    staff = "/groups/" + find("/groups", "name", "staff")
+    change(staff, lambda group: group["attributes"].update(
+        {"chat": [text["group attribute"]], "hint": [plain["hint"]], "theme": [plain["theme"]]}))
+    kc.call("POST", acme + "/groups", {"name": text["group name"]})
+    kc.call("POST", acme + "/organizations", {
+        "name": "southwind", "alias": "southwind", "domains": [{"name": "southwind.example.test"}],
+        "attributes": {"import": [text["organization attribute"]]}})
+
+    change("/identity-provider/instances/partner", lambda partner: partner["config"].update(
+        authorizationUrl=f"https://acme:{text['partner address']}@idp.example.test/auth"))
+    for name, value in (("contract", text["partner mapper"]), ("site", "north")):
+        kc.call("POST", acme + "/identity-provider/instances/partner/mappers", {
+            "name": name, "identityProviderAlias": "partner",
+            "identityProviderMapper": "hardcoded-attribute-idp-mapper",
+            "config": {"syncMode": "INHERIT", "attribute": name, "attribute.value": value}})
+    kc.call("POST", acme + "/components", {
+        "name": "contract", "providerId": "hardcoded-attribute-mapper",
+        "parentId": find("/components", "providerId", "ldap"),
+        "providerType": "org.keycloak.storage.ldap.mappers.LDAPStorageMapper",
+        "config": {"user.model.attribute": ["contract"], "attribute.value": [text["directory mapper"]]}})
+    kc.call("POST", acme + "/authentication/flows", {
+        "alias": "partner login", "providerId": "basic-flow", "topLevel": True, "builtIn": False})
+    kc.call("POST", acme + "/authentication/flows/partner%20login/executions/execution",
+            {"provider": "identity-provider-redirector"})
+    step = kc.get(acme + "/authentication/flows/partner%20login/executions")[0]["id"]
+    kc.call("POST", f"{acme}/authentication/executions/{step}/config",
+            {"alias": "redirect", "config": {"defaultProvider": text["flow setting"]}})
+    kc.call("POST", acme + "/localization/en", {
+        "partnerHint": "Use " + text["login text"], "welcome": "Password reset takes 5 minutes"})
+    kc.call("POST", acme + "/localization/de", {text["text name"]: "Willkommen"})
+    change("/organizations/" + find("/organizations", "name", "northwind"), lambda each: each.update(
+        attributes={"build": [plain["build"]]}))
+    return text, plain, declared

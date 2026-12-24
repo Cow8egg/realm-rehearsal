@@ -27,12 +27,15 @@ import urllib.request
 import zipfile
 
 sys.dont_write_bytecode = True
-from seed import Keycloak, canary, seed  # noqa: E402
+import account  # noqa: E402
+from seed import Keycloak, canary, paste, seed  # noqa: E402
 from sink import Sink  # noqa: E402
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 CONTRACT = ROOT / "examples" / "keycloak-admin" / "verify.json"
+# The owner knows that this long random text is a release number.
+DECLARED = 'client spa: attributes["release"]'
 CLEAN = re.compile(r"^Plan: (\d+) to import, 0 to add, 0 to change, 0 to destroy", re.M)
 
 
@@ -171,7 +174,7 @@ class Run:
             raise SystemExit(f"FAILED: exit {done.returncode} instead of {wanted}: {arguments[:2]}")
         return text
 
-    def config(self, name, client="inspector", secret="INSPECTOR_SECRET", url=None, state=None):
+    def config(self, name, client="inspector", secret="INSPECTOR_SECRET", url=None, state=None, declared=DECLARED):
         path = self.scratch / f"{name}.json"
         manager = {"grant": "client_credentials", "client": "overpowered",
                    "secret": {"env": "OVERPOWERED_SECRET"}, "scope": "kc-admin-api"}
@@ -179,7 +182,7 @@ class Run:
             "keycloak": url or self.url, "realm": "acme", "keycloakVersion": "26.8.4",
             "credential": {"grant": "client_credentials", "client": client,
                            "secret": {"env": secret}, "scope": "kc-admin-api"},
-            "applyCredential": manager,
+            "applyCredential": manager, "notSecret": [declared],
             "state": state or {"local": {"passphrase": {"env": "STATE_PASSPHRASE"}}},
         }, indent=2))
         return path
@@ -209,9 +212,19 @@ def snapshot(kc):
     parts = {"realm": acme}
     for path in ("clients", "client-scopes", "roles?briefRepresentation=false", "components",
                  "groups?briefRepresentation=false&populateHierarchy=true", "events/config",
-                 "identity-provider/instances", "authentication/flows", "organizations",
+                 "identity-provider/instances", "authentication/flows", "organizations?briefRepresentation=false",
                  "authentication/required-actions", "default-groups"):
         parts[path] = kc.get("/acme/" + path)
+    for broker in parts["identity-provider/instances"]:
+        path = f"identity-provider/instances/{broker['alias']}/mappers"
+        parts[path] = kc.get("/acme/" + path)
+    for flow in parts["authentication/flows"]:
+        steps = kc.get("/acme/authentication/flows/" + urllib.parse.quote(flow["alias"]) + "/executions")
+        for step in steps:
+            if step.get("authenticationConfig"):
+                path = "authentication/config/" + step["authenticationConfig"]
+                parts[path] = kc.get("/acme/" + path)
+    parts["texts"] = {locale: kc.get("/acme/localization/" + locale) for locale in ("de", "en")}
     for client in parts["clients"]:
         path = f"clients/{client['id']}/scope-mappings"
         parts[path] = kc.get("/acme/" + path)
@@ -227,6 +240,91 @@ def snapshot(kc):
         return node
 
     return ordered(parts)
+
+
+def losses(before, after, path=""):
+    """Settings that are gone or different. Switched off and absent mean the same."""
+    if isinstance(before, dict) and isinstance(after, dict):
+        return [loss for key in before for loss in losses(before[key], after.get(key), f"{path}/{key}")]
+    if isinstance(before, list) and before and isinstance(before[0], dict):
+        def key(node):
+            return node.get("id") or node.get("internalId") or node.get("alias") or json.dumps(node)
+        there = {key(node): node for node in after or []}
+        return [loss for node in before for loss in losses(node, there.get(key(node)), f"{path}/{key(node)}")]
+    off = (None, "", [], {}, False, "false", 0, "0")
+    return [] if before == after or before in off and after in off else [path]
+
+
+def free_text(run, kc, project, text, plain, declared):
+    """Secrets under harmless names stay out and get reported. Look-alikes go into the code."""
+    search = Search(text)
+    seen = {hit[0] for hit in search.text(json.dumps(snapshot(kc)).encode())}
+    require(seen == set(text), f"Keycloak does not hold {set(text) - seen}")
+    code = "".join(path.read_text() for path in project.glob("*.tf"))
+    for name, value in {**plain, "declared": declared}.items():
+        require(json.dumps(value, ensure_ascii=False)[1:-1] in code, f"{name} is no secret but missing")
+    report = (project / "REPORT.md").read_text()
+    places = {
+        "realm attribute": 'realm: attributes["reporting"]', "realm title": "realm: display_name_html",
+        "client link": "client portal: base_url", "client description": "client portal: description",
+        "client attribute": 'client portal: attributes["legacy"]',
+        "client scope description": "client scope orders: description",
+        "role attribute": 'role clerk: attributes["upload"]', "role description": "role clerk: description",
+        "group attribute": 'group /staff: attributes["chat"]', "group name": "its name looks like a secret",
+        "organization attribute": 'organization southwind: attributes["import"]',
+        "claim mapper": 'mapper partner-access of client portal: config["claim.value"]',
+        "partner mapper": 'mapper contract of identity provider partner: config["attribute.value"]',
+        "directory mapper": 'mapper contract of user federation directory: config["attribute.value"]',
+        "flow setting": 'config["defaultProvider"]', "partner address": "identity provider partner: authorization_url",
+        "text name": "texts in de: texts (in the name of an entry)",
+        "login text": 'texts in en: texts["partnerHint"]',
+    }
+    held = {hit[0] for hit in search.text(run.state(project))}
+    print("| Pasted secret | Where the report names it | Decrypted state |\n|---|---|---|")
+    for name in text:
+        line = next((line for line in report.splitlines() if places[name] in line), None)
+        require(line, f"{name} is not reported")
+        dropped = report.index(line) < report.index("\n## Looks like a secret")
+        print(f"| {name} | `{places[name]}` | {'present' if name in held else 'absent'} |")
+        require(("in the encrypted state only" in line) == (name in held), f"{name}: the report is wrong")
+        require(not (dropped and name in held), f"{name}: left out but in the state")
+    for wrong in ("*", "client spa", "client spa: *", declared, "client spa: " + declared):
+        config = run.config("wrong", declared=wrong)
+        output = run.tool("adopt", "--config", config, "--out", run.scratch / "wrong", wanted=2)
+        require(declared not in output, "a refused exception was repeated")
+        config.unlink()
+
+
+def accounted(run, kc, project):
+    """Everything Keycloak returns is in the code or in the report."""
+    lost, count = account.missing(kc, project)
+    require(not lost, f"settings in neither code nor report: {lost}")
+    print(f"\nEach of the {count} settings Keycloak returns for the adopted objects is in the code "
+          "or named in the report.")
+    # The same check has to notice a line taken out of either, and a setting nobody mentions.
+    copy = run.scratch / "less"
+    for name, line in (("REPORT.md", r"(?m)^- client legacy-saml: .*webOrigins.*\n"),
+                       ("realm.tf", r'(?m)^ +"support.tenant" += .*\n'),
+                       ("clients.tf", r'(?m)^ +"help" += .*\n'),
+                       ("identity.tf", r'(?m)^ +"attribute.value" += .*\n')):
+        shutil.copytree(project, copy, ignore=shutil.ignore_patterns(".terraform", "*.tfstate*"))
+        text = (copy / name).read_text()
+        less = re.sub(line, "", text)
+        require(less != text, f"{name} has no such line")
+        (copy / name).write_text(less)
+        report = (copy / "REPORT.md").read_text()
+        for setting in ('attributes["support.tenant"]', 'attributes["help"]', 'config["attribute.value"]'):
+            report = report.replace(setting, "")
+        (copy / "REPORT.md").write_text(report)
+        require(account.missing(kc, copy)[0], f"the check did not notice the change in {name}")
+        shutil.rmtree(copy)
+    spa = kc.get("/acme/clients?clientId=spa")[0]
+    changed = json.loads(json.dumps(spa))
+    changed["attributes"]["color"] = "turquoise"
+    kc.call("PUT", f"/acme/clients/{spa['id']}", changed)
+    require(account.missing(kc, project)[0] == ['client spa: attributes["color"]'], "a new setting was missed")
+    changed["attributes"]["color"] = ""
+    kc.call("PUT", f"/acme/clients/{spa['id']}", changed)
 
 
 def refusals(run, project):
@@ -359,17 +457,28 @@ def unencrypted(run, kc, project, secret):
 def drift(run, kc, project):
     portal = kc.get("/acme/clients?clientId=portal")[0]
     path = f"/acme/clients/{portal['id']}"
-    kc.call("PUT", path, {**portal, "redirectUris": ["https://portal.example.test/*", "https://evil.example.test/*"]})
+    kc.call("PUT", path, {**portal, "alwaysDisplayInConsole": True, "redirectUris": [
+        "https://portal.example.test/*", "https://evil.example.test/*"]})
     text = run.tool("tofu", project, "plan", wanted=1)
-    require("keycloak_openid_client.portal: valid_redirect_uris" in text, "drift was not named")
+    # The second one is at its default and therefore only named in the report, not in the code.
+    for name in ("valid_redirect_uris", "always_display_in_console"):
+        require(re.search(rf"keycloak_openid_client.portal: .*{name}", text), f"drift of {name} was not named")
     require("0 to add, 1 to change" in text, "drift was not counted")
     run.tool("tofu", project, "apply", wanted=2)
     kc.call("PUT", path, portal)
     run.tool("tofu", project, "plan")
-    return [line for line in text.splitlines() if "portal" in line or line.startswith("Plan")]
+    lines = [line for line in text.splitlines() if "portal" in line or line.startswith("Plan")]
+    # OpenTofu ignores this one, because an update could erase settings.
+    partner = kc.get("/acme/identity-provider/instances/partner")
+    kc.call("PUT", "/acme/identity-provider/instances/partner", {**partner, "displayName": "Someone else"})
+    text = run.tool("tofu", project, "plan", wanted=1)
+    require("OpenTofu keycloak_oidc_identity_provider.partner: display_name" in text, "drift was hidden")
+    kc.call("PUT", "/acme/identity-provider/instances/partner", partner)
+    run.tool("tofu", project, "plan")
+    return lines + [line for line in text.splitlines() if "partner" in line]
 
 
-def manage(run, kc, sink, project, secret):
+def manage(run, kc, sink, project, secret, text):
     """Life after adoption: change settings, then replace secrets without storing them."""
 
     def edit(kind, label, old, new):
@@ -392,17 +501,76 @@ def manage(run, kc, sink, project, secret):
     places = {"smtp": "smtp", "ldap": "ldap", "http": "oidc-idp", "portal": "portal"}
     holds(stored(), places, "adoption damaged the stored secret")
 
-    edit("keycloak_realm", "realm", r"\n  realm ", '\n  display_name = "Acme Ltd"\n  realm ')
+    def untouched(before, what, *expected):
+        """The admin sees the intended changes and no other loss, and every pasted secret is there."""
+        now = snapshot(kc)
+        rest = [loss for loss in losses(before, now) if not any(part in loss for part in expected)]
+        require(not rest, f"{what} changed {rest}")
+        held = {hit[0] for hit in Search(text).text(json.dumps(now).encode())}
+        require(held == set(text), f"{what} erased {set(text) - held}")
+
+    # An unrelated change to objects with a secret that is not in the code.
+    before = snapshot(kc)
+    edit("keycloak_openid_client", "portal", r"\n  name +=.*", '\n  name = "Portal"')
+    edit("keycloak_openid_client_scope", "orders", r"\n  name ", "\n  gui_order = 7\n  name ")
+    edit("keycloak_role", "clerk", r"openid profile email", "openid email")
+    edit("keycloak_group", "staff", r"corporate_identity_theme", "plain_theme")
+    edit("keycloak_realm_localization", "en", r"takes 5 minutes", "takes 9 minutes")
+    shown = run.tool("tofu", project, "plan", wanted=1)
+    require("0 to add, 5 to change, 0 to destroy" in shown, "unexpected plan: " + shown)
+    run.tool("tofu", project, "apply", "--allow-changes")
+    run.tool("tofu", project, "plan")
+    untouched(before, "an unrelated change", "/name", "gui.order", "/scopes", "/theme", "/welcome")
+    print("Changed one setting of a client, client scope, role, group and login text that each hold a "
+          "pasted secret. Keycloak still has every secret.")
+
+    # Objects that an update could damage. First a change that must not get through.
+    edit("keycloak_realm", "realm", r"display_name +=.*", 'display_name = "Too early"')
+    run.tool("tofu", project, "plan")
+    edit("keycloak_realm", "realm", r"display_name +=.*", 'display_name = "Acme"')
+    before = snapshot(kc)
+    given = {"reporting": "realm attribute", "contract": "partner mapper"}
+    for name, kind in given.items():
+        run.environment["TF_VAR_" + name] = text[kind]
+    (project / "given.tf").write_text("".join(
+        f'variable "{name}" {{\n  type      = string\n  sensitive = true\n}}\n' for name in given))
+    edit("keycloak_realm", "realm", r'"support.tenant"', '"reporting" = var.reporting\n    "support.tenant"')
+    edit("keycloak_custom_identity_provider_mapper", "partner_contract", r'"syncMode"',
+         '"attribute.value" = var.contract\n    "syncMode"')
+    protected = r"  # To take it over, (.*)\.\n  lifecycle \{\n    ignore_changes = all\n  \}\n"
+
+    def follow(advice):
+        rest = re.search(r"\[.*\]", advice[1])
+        return f"  lifecycle {{\n    ignore_changes = {rest[0]}\n  }}\n" if rest else ""
+
+    count = 0
+    for path in project.glob("*.tf"):
+        taken, number = re.subn(protected, follow, path.read_text())
+        path.write_text(taken)
+        count += number
+    require(count >= 6, f"only {count} objects were protected")
+    shown = run.tool("tofu", project, "plan", wanted=1)
+    require("0 to add" in shown and "0 to destroy, 0 to replace" in shown, "unexpected plan: " + shown)
+    run.tool("tofu", project, "apply", "--allow-changes")
+    run.tool("tofu", project, "plan")
+    untouched(before, "taking objects over")
+    holds(stored(), places, "taking over damaged the stored secret")
+    print(f"Took over {count} objects that adoption had protected, as their comments say. Nothing was lost.")
+
+    before = snapshot(kc)
+    edit("keycloak_realm", "realm", r"display_name +=.*", 'display_name = "Acme Ltd"')
     edit("keycloak_ldap_user_federation", "directory", r"pagination +=.*", "pagination = true")
     edit("keycloak_oidc_identity_provider", "partner", r"store_token +=.*", "store_token = true")
-    edit("keycloak_openid_client", "portal", r"\n  client_id ", '\n  name = "Portal"\n  client_id ')
-    text = run.tool("tofu", project, "plan", wanted=1)
-    require("0 to add, 4 to change, 0 to destroy" in text, "unexpected plan: " + text)
+    edit("keycloak_custom_identity_provider_mapper", "partner_site", r'"north"', '"south"')
+    shown = run.tool("tofu", project, "plan", wanted=1)
+    require("0 to add, 4 to change, 0 to destroy" in shown, "unexpected plan: " + shown)
     run.tool("tofu", project, "apply", "--allow-changes")
     run.tool("tofu", project, "plan")
     require(kc.get("/acme")["displayName"] == "Acme Ltd", "the change did not arrive")
     holds(stored(), places, "an unrelated change damaged the stored secret")
-    print("Changed one setting of the realm, directory, partner and portal. "
+    untouched(before, "a change after taking over", "/displayName", "/pagination", "/storeToken",
+              "/attribute.value")
+    print("Changed one setting of the realm, directory, partner and a mapper of partner. "
           "Keycloak still uses the stored secrets.")
 
     for kind in places.values():
@@ -427,8 +595,8 @@ def manage(run, kc, sink, project, secret):
     run.tool("tofu", project, "plan")
     holds(stored(), places, "the new secret did not arrive")
     require(not Search(secret).text(run.state(project)), "a secret reached the state")
-    print("Replaced four secrets through write-only arguments. Keycloak uses the new ones, and the "
-          "decrypted plan and state hold no secret at all.")
+    print("Replaced four secrets through write-only arguments. Keycloak uses the new ones, and "
+          "none of these secrets is in the decrypted plan or state.")
 
 
 def main():
@@ -460,6 +628,7 @@ def main():
 
 def prove(scratch, kc, url, sink):
     secret = seed(kc, sink)
+    text_secrets, look_alikes, declared = paste(kc)
     arguments = Arguments()
     arguments.start()
     run = Run(scratch, url)
@@ -508,7 +677,7 @@ def prove(scratch, kc, url, sink):
     wrong_keys(run, project)
     refusals(run, project)
     token = google(run)
-    failures(run, kc, secret)
+    failures(run, kc, {**secret, **text_secrets})
 
     print("\n## Secrets in the decrypted state\n")
     print("| Secret | read-only credential | with realm-admin |\n|---|---|---|")
@@ -518,10 +687,14 @@ def prove(scratch, kc, url, sink):
         print(f"| {kind} | {cells[0]} | {cells[1]} |")
     require(not states[0], "a read-only credential put a secret into the state")
 
-    print("\n## Manage it\n")
-    manage(run, kc, sink, project, secret)
+    print("\n## Secrets under harmless names\n")
+    free_text(run, kc, project, text_secrets, look_alikes, declared)
+    accounted(run, kc, project)
 
-    search = Search({**secret, "wrong": run.environment["WRONG_SECRET"], "google-token": token,
+    print("\n## Manage it\n")
+    manage(run, kc, sink, project, secret, text_secrets)
+
+    search = Search({**secret, **text_secrets, "wrong": run.environment["WRONG_SECRET"], "google-token": token,
                      "root-password": kc.password, "passphrase": run.environment["STATE_PASSPHRASE"]})
     print("\n## Search\n")
     hits, files = search.tree(scratch)
