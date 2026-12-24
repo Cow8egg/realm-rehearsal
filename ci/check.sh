@@ -1,6 +1,20 @@
 #!/usr/bin/env bash
 # Usage: bash ci/check.sh [kind] from the checkout root.
 set -euo pipefail
+# In CI, show the failing command and the last lines of output on the run's page.
+if [[ -n ${GITHUB_ACTIONS:-} && -z ${CHECK_LOG:-} ]]; then
+  CHECK_LOG=$(mktemp)
+  export CHECK_LOG
+  status=0
+  bash "$0" "$@" 2>&1 | tee "$CHECK_LOG" || status=$?
+  if [[ $status != 0 ]]; then
+    lines=$(tail -n 25 "$CHECK_LOG" | cut -c1-300 | sed -e 's/%/%25/g' -e 's/\r//g')
+    echo "::error title=ci/check.sh::${lines//$'\n'/%0A}"
+  fi
+  rm -f -- "$CHECK_LOG"
+  exit "$status"
+fi
+trap 'echo "Failed in line $LINENO: $BASH_COMMAND" >&2' ERR
 for script in lab ci/*.sh examples/*/*.sh; do
   bash -n "$script"
 done
