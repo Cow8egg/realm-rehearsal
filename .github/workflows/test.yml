@@ -36,10 +36,10 @@ jobs:
       - if: matrix.backend == 'compose'
         working-directory: ${{ runner.temp }}
         run: |
-          curl -fsSL --max-time 120 --retry 2 https://github.com/opentofu/opentofu/releases/download/v1.13.13/tofu_1.13.13_linux_amd64.zip -o tofu.zip
-          echo 'a3abfbe70027d0fe860b3c47d8fb4cdc7c306a74cc7ffaf1761cd7a99234088f  tofu.zip' | sha256sum -c -
+          curl -fsSL --max-time 120 --retry 2 https://github.com/opentofu/opentofu/releases/download/v1.13.13/tofu_1.13.13_linux_amd64.tar.gz -o tofu.tgz
+          echo 'a3abfbe70027d0fe860b3c47d8fb4cdc7c306a74cc7ffaf1761cd7a99234088f  tofu.tgz' | sha256sum -c -
           mkdir opentofu
-          unzip -q tofu.zip tofu -d opentofu
+          tar -xzf tofu.tgz -C opentofu tofu
           echo "$PWD/opentofu" >> "$GITHUB_PATH"
       - name: Validate source and execute HTTP contract
         run: |
