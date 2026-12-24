@@ -170,6 +170,7 @@ class Run:
         text = done.stdout + done.stderr
         self.outputs.append(text)
         if wanted is not None and done.returncode != wanted:
+            sys.stdout.flush()
             sys.stderr.write(text[-3000:])
             raise SystemExit(f"FAILED: exit {done.returncode} instead of {wanted}: {arguments[:2]}")
         return text
