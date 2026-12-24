@@ -5,6 +5,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import java.net.URLEncoder;
 import java.security.MessageDigest;
 import java.util.*;
+import java.util.regex.Pattern;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.*;
 
@@ -32,13 +33,22 @@ final class Discovery {
   /** Names of built-in objects that adopted ones refer to, with their ids. */
   final SortedMap<String, String> builtInIds = new TreeMap<>();
 
+  /** Entries of notSecret that applied to something. */
+  final Set<String> exceptions = new TreeSet<>();
+
   final List<String> leftOut = new ArrayList<>();
   final List<String> unsupported = new ArrayList<>();
+
+  // The words before a name, so that an object can be mentioned without its name.
+  private static final Pattern KIND =
+      Pattern.compile(
+          "^(roles of group|client scopes? of|client scope|identity provider|user federation"
+              + "|required action|texts in|[a-z]+) .*$");
 
   /** Fingerprints of what a fresh realm contains, used to notice changed built-in objects. */
   final ObjectNode seen = Settings.JSON.createObjectNode();
 
-  /** One built-in object of each kind, for the defaults of settings the provider lacks. */
+  /** One built-in object of each kind, which shows the defaults. */
   final Map<String, JsonNode> samples = new TreeMap<>();
 
   private final Adoption adoption;
@@ -46,7 +56,6 @@ final class Discovery {
   private final java.util.concurrent.Callable<String> token;
   private final Redactor redactor;
   private final JsonNode baseline;
-  private final JsonNode modelled;
   private final Set<String> labels = new HashSet<>();
   private final Map<String, String> clientNames = new HashMap<>();
 
@@ -55,14 +64,12 @@ final class Discovery {
       Http http,
       java.util.concurrent.Callable<String> token,
       Redactor redactor,
-      JsonNode baseline,
-      JsonNode modelled) {
+      JsonNode baseline) {
     this.adoption = adoption;
     this.http = http;
     this.token = token;
     this.redactor = redactor;
     this.baseline = baseline;
-    this.modelled = modelled;
   }
 
   /** Returns null where the credential may not look or the server has no such feature. */
@@ -120,7 +127,23 @@ final class Discovery {
 
   private Item add(String file, String kind, String name, String id, String title) {
     String type = "keycloak_" + kind;
+    boolean hidden = redactor.found(name + " " + title);
+    if (hidden) {
+      String number = id.substring(id.lastIndexOf('/') + 1);
+      String anonymous = KIND.matcher(title).replaceFirst("$1") + " with id ";
+      anonymous += redactor.found(number) ? "withheld" : number;
+      if (adoption.notSecret().contains(anonymous + ": name")) {
+        exceptions.add(anonymous + ": name");
+        redactor.allow("", name + " " + title);
+        hidden = redactor.found(name + " " + title);
+      }
+      if (hidden) {
+        name = "unnamed";
+        title = anonymous;
+      }
+    }
     var item = new Item(file, type, label(type, name), adoption.realm() + "/" + id, title);
+    item.unnameable = hidden;
     items.put(item.address(), item);
     return item;
   }
@@ -136,7 +159,7 @@ final class Discovery {
   }
 
   // Ids differ between realms, so compare everything else.
-  private JsonNode comparable(JsonNode node) {
+  JsonNode comparable(JsonNode node) {
     if (node.isObject()) {
       var copy = Settings.JSON.createObjectNode();
       for (var key : new TreeSet<>(node.propertyNames())) {
@@ -184,46 +207,11 @@ final class Discovery {
     return baseline.path("objects").has(name);
   }
 
-  /** Names every setting with a value that the provider has no attribute for. */
-  private void unmodelled(String kind, String name, JsonNode node) {
-    var fields = new HashSet<String>();
-    modelled.path(kind).forEach(field -> fields.add(field.asString()));
-    var defaults = baseline.path("defaults").path(kind);
-    for (var key : node.propertyNames()) {
-      var value = node.get(key);
-      // Events, mappers, scopes and policies have resources or report lines of their own.
-      if (key.toLowerCase(Locale.ROOT).contains("events")
-          || Set.of(
-                  "enabledEventTypes",
-                  "clientPolicies",
-                  "clientProfiles",
-                  "protocolMappers",
-                  "defaultClientScopes",
-                  "optionalClientScopes",
-                  "defaultGroups",
-                  "types",
-                  "subGroupCount")
-              .contains(key)) continue;
-      if (fields.contains(key)
-          || Set.of("access", "clientScopeMappings", "scopeMappings", "secret", "composites")
-              .contains(key)
-          || value.isNull()
-          || (value.isNumber() && value.asInt() <= 0)
-          || (value.isBoolean() && !value.asBoolean())
-          || ((value.isContainer() || value.isString()) && value.isEmpty())
-          || (value.isString() && value.asString().isEmpty())) continue;
-      if (comparable(value).equals(defaults.path(key))) continue;
-      unsupported.add(name + ": the provider has no attribute for \"" + key + "\"");
-    }
-  }
-
   void run() throws Exception {
     var realm = get("", "view-realm");
     var item = new Item("realm.tf", "keycloak_realm", "realm", adoption.realm(), "realm");
-    items.put(item.address(), item.with("realm", adoption.realm()));
-    if (realm.has("requiredCredentials")) ((ObjectNode) realm).remove("requiredCredentials");
+    items.put(item.address(), item.with("realm", adoption.realm()).from("realm", realm));
     samples.put("realm", comparable(realm));
-    unmodelled("realm", "realm", realm);
     events();
     var clients = pages("/clients", "view-clients");
     for (var client : clients) clientNames.put(text(client, "id"), text(client, "clientId"));
@@ -261,17 +249,19 @@ final class Discovery {
 
   private void events() throws Exception {
     var events = look("/events/config");
+    if (events != null) samples.put("events", comparable(events));
     if (events == null) unsupported.add("event settings: not visible without view-events");
     else if (!untouched("event settings", events))
       add("realm.tf", "realm_events", "events", "", "event settings");
     var item = items.get("keycloak_realm_events.events");
-    if (item != null) realmLevel(item);
+    if (item != null) realmLevel(item).from("events", events);
   }
 
   /** Realm-wide objects are imported by the realm's name alone. */
-  private void realmLevel(Item item) {
-    items.put(
-        item.address(), new Item(item.file, item.type, item.label, adoption.realm(), item.title));
+  private Item realmLevel(Item item) {
+    var same = new Item(item.file, item.type, item.label, adoption.realm(), item.title);
+    items.put(item.address(), same);
+    return same;
   }
 
   private JsonNode described(JsonNode role) throws Exception {
@@ -309,9 +299,9 @@ final class Discovery {
     String name = text(role, "name");
     var item =
         add("roles.tf", "role", prefix + name, text(role, "id"), "role " + prefix + name)
-            .with("name", name);
+            .with("name", name)
+            .from("role", role);
     refer(text(role, "id"), item);
-    unmodelled("role", item.title, role);
   }
 
   private void realmRoles(JsonNode realm) throws Exception {
@@ -320,7 +310,8 @@ final class Discovery {
       String name = text(role, "name");
       if (text(role, "id").equals(standard)) {
         add("roles.tf", "default_roles", "default_roles", standard, "default roles")
-            .with("default_roles", List.of());
+            .with("default_roles", List.of())
+            .from("defaultRole", role);
         references.put(standard, "keycloak_default_roles.default_roles.id");
       } else if (untouched("role " + name, described(role))) {
         builtIn(name, text(role, "id"));
@@ -344,8 +335,7 @@ final class Discovery {
     String path = text(group, "path");
     var item =
         add("groups.tf", "group", path, id, "group " + path).with("name", text(group, "name"));
-    refer(id, item);
-    unmodelled("group", item.title, group);
+    refer(id, item.from("group", group));
     if (!assigned(get("/groups/" + id + "/role-mappings", "view-users")).isEmpty())
       add("groups.tf", "group_roles", path, id, "roles of group " + path)
           .with("group_id", id)
@@ -367,8 +357,7 @@ final class Discovery {
           client.path("bearerOnly").asBoolean(false)
               ? "BEARER-ONLY"
               : client.path("publicClient").asBoolean(false) ? "PUBLIC" : "CONFIDENTIAL");
-    refer(id, item);
-    unmodelled("client", item.title, client);
+    refer(id, item.from(saml ? "samlClient" : "client", client));
     for (var role : roles) role(role, name + ":");
     mappers("clients.tf", client, "client/" + id, "client_id", id, item.title);
     if (client.path("authorizationServicesEnabled").asBoolean(false))
@@ -399,7 +388,8 @@ final class Discovery {
           .with("name", name)
           .with("protocol", text(mapper, "protocol"))
           .with("protocol_mapper", text(mapper, "protocolMapper"))
-          .with("config", mapper.path("config"));
+          .with("config", mapper.path("config"))
+          .from("mapper", mapper);
     }
   }
 
@@ -477,8 +467,7 @@ final class Discovery {
                   id,
                   "client scope " + name)
               .with("name", name);
-      refer(id, item);
-      unmodelled("scope", item.title, scope);
+      refer(id, item.from("scope", scope));
       mappers("scopes.tf", scope, "client-scope/" + id, "client_scope_id", id, item.title);
       scopeRoles("scopes.tf", "client-scope", "/client-scopes/" + id, "client_scope_id", id, name);
     }
@@ -518,7 +507,7 @@ final class Discovery {
               .with("authorization_url", text(config, "authorizationUrl"))
               .with("token_url", text(config, "tokenUrl"));
       }
-      unmodelled("idp", title, broker);
+      item.from("idp", broker);
       for (var mapper :
           get(
               "/identity-provider/instances/" + encode(alias) + "/mappers",
@@ -531,7 +520,8 @@ final class Discovery {
                 "mapper " + text(mapper, "name") + " of " + title)
             .with("name", text(mapper, "name"))
             .with("identity_provider_alias", alias)
-            .with("identity_provider_mapper", text(mapper, "identityProviderMapper"));
+            .with("identity_provider_mapper", text(mapper, "identityProviderMapper"))
+            .from("idpMapper", mapper);
     }
   }
 
@@ -570,7 +560,7 @@ final class Discovery {
                   "user_object_classes", List.of(first(config, "userObjectClasses").split(", *")));
       if (bind)
         item.with("bind_dn", first(config, "bindDn")).with("bind_credential", Redactor.MASK);
-      refer(id, item);
+      refer(id, item.from("ldap", directory));
     }
     for (var part : all) {
       String type = text(part, "providerType");
@@ -586,7 +576,8 @@ final class Discovery {
             .with("name", name)
             .with("ldap_user_federation_id", text(part, "parentId"))
             .with("provider_id", text(part, "providerId"))
-            .with("provider_type", type);
+            .with("provider_type", type)
+            .from("ldapMapper", part);
       else if (type.endsWith("KeyProvider")) {
         if (known("key provider " + name + " " + text(part, "providerId")))
           leftOut.add("key provider " + name);
@@ -614,6 +605,13 @@ final class Discovery {
       var steps = get("/authentication/flows/" + encode(alias) + "/executions", "view-realm");
       if (flow.path("builtIn").asBoolean(false)) {
         var whole = (ObjectNode) flow.deepCopy();
+        for (var step : steps) {
+          // The id is random in every realm. What counts is the settings behind it.
+          String settings = text(step, "authenticationConfig");
+          if (settings.isEmpty()) continue;
+          ((ObjectNode) step)
+              .set("authenticationConfig", get("/authentication/config/" + settings, "view-realm"));
+        }
         whole.set("steps", steps);
         if (!untouched("flow " + alias, whole))
           unsupported.add("built-in flow " + alias + ": it was changed. Copy it to manage it");
@@ -621,7 +619,8 @@ final class Discovery {
       }
       var item =
           add("flows.tf", "authentication_flow", alias, text(flow, "id"), "flow " + alias)
-              .with("alias", alias);
+              .with("alias", alias)
+              .from("flow", flow);
       refer(text(flow, "id"), item);
       references.put("flow:" + alias, item.address() + ".alias");
       var parents = new ArrayList<>(List.of(alias));
@@ -639,7 +638,8 @@ final class Discovery {
                       parent + "/" + text(step, "flowId"),
                       "subflow " + name + " of " + alias)
                   .with("alias", name)
-                  .with("parent_flow_alias", parent);
+                  .with("parent_flow_alias", parent)
+                  .from("step", step);
           references.put("flow:" + name, part.address() + ".alias");
           parents.add(name);
           continue;
@@ -653,18 +653,13 @@ final class Discovery {
                     parent + "/" + text(step, "id"),
                     "step " + provider + " of " + parent)
                 .with("parent_flow_alias", parent)
-                .with("authenticator", provider);
+                .with("authenticator", provider)
+                .from("step", step);
         refer(text(step, "id"), part);
         String settings = text(step, "authenticationConfig");
         if (settings.isEmpty()) continue;
         var config = get("/authentication/config/" + settings, "view-realm");
         String title = "settings " + text(config, "alias") + " of step " + provider;
-        var secret = secretKey(config.path("config"));
-        if (secret != null) {
-          unsupported.add(
-              title + ": \"" + secret + "\" is a secret the provider would show in code");
-          continue;
-        }
         add(
                 "flows.tf",
                 "authentication_execution_config",
@@ -673,20 +668,17 @@ final class Discovery {
                 title)
             .with("alias", text(config, "alias"))
             .with("execution_id", text(step, "id"))
-            .with("config", config.path("config"));
+            .with("config", config.path("config"))
+            .from("flowSettings", config);
       }
     }
     for (var action : get("/authentication/required-actions", "view-realm")) {
       String alias = text(action, "alias");
       if (!untouched("required action " + alias, action))
         add("flows.tf", "required_action", alias, alias, "required action " + alias)
-            .with("alias", alias);
+            .with("alias", alias)
+            .from("action", action);
     }
-  }
-
-  private static String secretKey(JsonNode config) {
-    for (var key : config.propertyNames()) if (Redactor.secret(key, config.get(key))) return key;
-    return null;
   }
 
   private void rest() throws Exception {
@@ -714,7 +706,8 @@ final class Discovery {
                 text(each, "id"),
                 "organization " + text(each, "name"))
             .with("name", text(each, "name"))
-            .with("domain", each.path("domains"));
+            .with("domain", each.path("domains"))
+            .from("organization", each);
     for (String kind : List.of("profiles", "policies")) {
       var policies = look("/client-policies/" + kind);
       if (policies == null) continue;
@@ -728,18 +721,10 @@ final class Discovery {
     else for (var each : workflows) unsupported.add("workflow " + text(each, "name"));
   }
 
-  /** Values of settings without a provider attribute in a fresh realm. Used for the baseline. */
-  static ObjectNode defaults(JsonNode modelled, Map<String, JsonNode> samples) {
+  /** What a fresh realm, client and client scope look like. Used for the baseline. */
+  static ObjectNode defaults(Map<String, JsonNode> samples) {
     var all = Settings.JSON.createObjectNode();
-    samples.forEach(
-        (kind, node) -> {
-          var fields = new HashSet<String>();
-          modelled.path(kind).forEach(field -> fields.add(field.asString()));
-          var kept = all.putObject(kind);
-          for (var key : node.propertyNames())
-            if (!fields.contains(key) && !Set.of("id", "protocolMappers").contains(key))
-              kept.set(key, node.get(key));
-        });
+    samples.forEach(all::set);
     return all;
   }
 }

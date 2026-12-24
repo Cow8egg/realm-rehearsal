@@ -28,6 +28,9 @@ final class Adopt {
   private final Http http = new Http();
   private final Redactor redactor = new Redactor();
 
+  /** Keycloak differs from the last state in something the code does not manage. */
+  private boolean changesOnlySeen;
+
   private Adopt(Map<String, String> environment) {
     this.environment = environment;
   }
@@ -123,8 +126,7 @@ final class Adopt {
               return bearer[0];
             },
             redactor,
-            baseline,
-            modelled);
+            baseline);
     System.err.println("Reading realm " + adoption.realm());
     discovery.run();
 
@@ -153,7 +155,8 @@ final class Adopt {
               adoption.credential(),
               adoption.credential(),
               null,
-              new Surface.Secret("env", "none"));
+              new Surface.Secret("env", "none"),
+              Set.of());
       write(work.resolve("versions.tf"), Project.versions());
       write(work.resolve("provider.tf"), Project.provider(adoption));
       write(work.resolve("encryption.tf"), Project.encryption(local));
@@ -161,7 +164,8 @@ final class Adopt {
       running[0] = tofu(adoption, work, passphrase);
       succeed(running[0].run("init", "-input=false", "-no-color"), "tofu init");
       var schema = schema(running[0]);
-      var project = new Generator(discovery, adoption, schema, redactor);
+      var project =
+          new Generator(discovery, adoption, schema, redactor, modelled, baseline.path("defaults"));
       String summary = null;
       for (int round = 1; summary == null; round++) {
         if (round > MOST_ROUNDS) project.giveUp();
@@ -199,8 +203,7 @@ final class Adopt {
               + discovery.unsupported.size()
               + " things not adopted. See "
               + out.resolve("REPORT.md"));
-      var lines = new ArrayList<>(discovery.unsupported);
-      lines.forEach(line -> System.out.println("  not adopted: " + line));
+      project.notices().forEach(line -> System.out.println("  " + line));
     } finally {
       remove(work);
       Runtime.getRuntime().removeShutdownHook(cleanup);
@@ -310,7 +313,7 @@ final class Adopt {
         tofu.run("plan", "-input=false", "-no-color", "-parallelism=8", "-out=" + Project.PLAN),
         "tofu plan");
     Project.checkEncrypted(directory.resolve(Project.PLAN));
-    return describe(tofu) ? 1 : 0;
+    return describe(tofu) || changesOnlySeen ? 1 : 0;
   }
 
   /** Prints addresses and attribute names, never values. Returns whether anything would change. */
@@ -319,7 +322,11 @@ final class Adopt {
     succeed(shown, "tofu show");
     int imports = 0;
     var count = new TreeMap<String, Integer>();
-    for (var each : Settings.JSON.readTree(shown.output()).path("resource_changes")) {
+    var named = new HashSet<String>();
+    var plan = Settings.JSON.readTree(shown.output());
+    // An error message of the provider could quote any of these values later.
+    redactor.learn(plan);
+    for (var each : plan.path("resource_changes")) {
       var change = each.path("change");
       var actions = new ArrayList<String>();
       change.path("actions").forEach(action -> actions.add(action.asString()));
@@ -327,6 +334,7 @@ final class Adopt {
       if (actions.equals(List.of("no-op")) || actions.equals(List.of("read"))) continue;
       String action = String.join("+", actions);
       count.merge(action, 1, Integer::sum);
+      named.add(each.path("address").asString());
       var changed = new TreeSet<String>();
       var before = change.path("before");
       var after = change.path("after");
@@ -340,6 +348,32 @@ final class Adopt {
               + each.path("address").asString()
               + (changed.isEmpty() ? "" : ": " + String.join(", ", changed)));
     }
+    boolean outside = false;
+    var types = plan.path("resource_drift").isEmpty() ? null : schema(tofu);
+    // ignore_changes hides these from the plan, but not from this comparison with the last state.
+    for (var each : plan.path("resource_drift")) {
+      if (named.contains(each.path("address").asString())) continue;
+      var names = new TreeSet<String>();
+      var before = each.path("change").path("before");
+      var after = each.path("change").path("after");
+      var block = types.path(each.path("type").asString()).path("block");
+      for (var key : after.propertyNames()) {
+        var kind = block.path("attributes").path(key);
+        boolean settable =
+            block.path("block_types").has(key)
+                || kind.path("optional").asBoolean()
+                || kind.path("required").asBoolean();
+        boolean nothing = Coverage.empty(after.get(key)) && Coverage.empty(before.path(key));
+        if (settable && !nothing && !after.get(key).equals(before.path(key))) names.add(key);
+      }
+      if (names.isEmpty()) continue;
+      outside = true;
+      System.out.println(
+          "  changed outside OpenTofu "
+              + each.path("address").asString()
+              + ": "
+              + String.join(", ", names));
+    }
     System.out.printf(
         "Plan: %d to import, %d to add, %d to change, %d to destroy, %d to replace%n",
         imports,
@@ -347,6 +381,7 @@ final class Adopt {
         count.getOrDefault("update", 0),
         count.getOrDefault("delete", 0),
         count.getOrDefault("delete+create", 0) + count.getOrDefault("create+delete", 0));
+    changesOnlySeen = outside && count.isEmpty();
     return !count.isEmpty();
   }
 
@@ -382,10 +417,9 @@ final class Adopt {
   static void baseline(Path config, Path file) throws Exception {
     var run = new Adopt(System.getenv());
     var adoption = run.load(config);
-    var modelled = Settings.JSON.readTree(run.resource("modelled.json"));
     var empty = Settings.JSON.readTree("{\"objects\":{}}");
     var discovery =
-        new Discovery(adoption, run.http, () -> run.login(adoption), run.redactor, empty, modelled);
+        new Discovery(adoption, run.http, () -> run.login(adoption), run.redactor, empty);
     discovery.run();
     var all =
         Files.exists(file)
@@ -400,7 +434,7 @@ final class Adopt {
       var prints = objects.putArray(name);
       known.forEach(prints::add);
     }
-    if (!all.has("defaults")) all.set("defaults", Discovery.defaults(modelled, discovery.samples));
+    if (!all.has("defaults")) all.set("defaults", Discovery.defaults(discovery.samples));
     Files.writeString(
         file, Settings.JSON.writerWithDefaultPrettyPrinter().writeValueAsString(all) + "\n");
   }

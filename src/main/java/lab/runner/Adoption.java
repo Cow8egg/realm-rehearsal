@@ -13,7 +13,8 @@ record Adoption(
     Surface.Caller credential,
     Surface.Caller applyCredential,
     Google google,
-    Surface.Secret passphrase) {
+    Surface.Secret passphrase,
+    Set<String> notSecret) {
 
   /** Where the encrypted state lives and who may open it. */
   record Google(
@@ -48,7 +49,8 @@ record Adoption(
                 "keycloakVersion",
                 "credential",
                 "applyCredential",
-                "state");
+                "state",
+                "notSecret");
     String realm = Surface.name(root.at("realm"));
     var credential = caller(root, "credential", realm);
     var applyCredential =
@@ -73,7 +75,8 @@ record Adoption(
         credential,
         applyCredential,
         google,
-        passphrase);
+        passphrase,
+        exceptions(root));
   }
 
   private static Surface.Caller caller(Settings root, String key, String realm) {
@@ -81,6 +84,17 @@ record Adoption(
     if (caller.attack() || caller.grant().equals("none"))
       throw root.at(key).error("expected a grant with a real token");
     return caller;
+  }
+
+  /** Names of settings that only look like secrets. Each entry covers one setting of one object. */
+  private static Set<String> exceptions(Settings root) {
+    for (var item : root.list("notSecret")) {
+      String name = item.string();
+      // The message must not repeat the entry, because it could be the secret itself.
+      if (!name.contains(": ") || name.contains("*") || !Detector.find("", name).isEmpty())
+        throw item.error("expected \"object: setting\" as in REPORT.md, not a value or a pattern");
+    }
+    return root.names("notSecret");
   }
 
   private static Google google(Settings item) {

@@ -28,12 +28,16 @@ class AdoptTest {
   }
 
   private static Adoption adoption(String state, String secret) {
+    return adoption(state, secret, "");
+  }
+
+  private static Adoption adoption(String state, String secret, String notSecret) {
     String text =
         """
         {"keycloak": "https://sso.example.test", "realm": "acme", "keycloakVersion": "26.8.4",
          "credential": {"grant": "client_credentials", "client": "reader", "secret": %s},
-         "state": %s}"""
-            .formatted(secret, state);
+         "state": %s, "notSecret": [%s]}"""
+            .formatted(secret, state, notSecret);
     return Adoption.parse("adopt.json", text, name -> null);
   }
 
@@ -210,7 +214,7 @@ class AdoptTest {
   void differencesAreCopiedAndSecretsAreNot() throws Exception {
     var adoption = adoption(LOCAL);
     var redactor = new Redactor();
-    var discovery = new Discovery(adoption, null, () -> "", redactor, json("{}"), json("{}"));
+    var discovery = new Discovery(adoption, null, () -> "", redactor, json("{}"));
     var item = new Item("clients.tf", "keycloak_openid_client", "shop", "acme/1", "client shop");
     discovery.items.put(item.address(), item.with("client_id", "shop"));
     var schema =
@@ -221,7 +225,7 @@ class AdoptTest {
               "description": {"optional": true}, "other_secret": {"optional": true, "sensitive": true},
               "valid_redirect_uris": {"optional": true, "computed": true},
               "client_secret": {"optional": true, "computed": true, "sensitive": true}}}}}""");
-    var generator = new Generator(discovery, adoption, schema, redactor);
+    var generator = new Generator(discovery, adoption, schema, redactor, json("{}"), json("{}"));
     var plan =
         json(
             """
@@ -240,5 +244,110 @@ class AdoptTest {
     assertTrue(code.contains("https://shop.example.test"), code);
     assertTrue(code.contains("ignore_changes = [other_secret]"), code);
     assertFalse(code.contains("s-1") || code.contains("s-2"), code);
+  }
+
+  private static final String RANDOM = HexFormat.of().formatHex(random(20));
+  private static final String SHOP =
+      """
+      {"keycloak_openid_client": {"block": {"attributes": {
+        "realm_id": {"required": true}, "client_id": {"required": true},
+        "base_url": {"optional": true}, "description": {"optional": true},
+        "extra_config": {"optional": true, "type": ["map", "string"]}}}},
+       "keycloak_custom_identity_provider_mapper": {"block": {"attributes": {
+        "realm": {"required": true}, "name": {"required": true},
+        "extra_config": {"optional": true, "type": ["map", "string"]}}}}}""";
+  private static final String MODELLED =
+      """
+      {"client": ["clientId", "description", "baseUrl"],
+       "suppressed": {"keycloak_openid_client": ["base_url"]}}""";
+
+  private static byte[] random(int count) {
+    var bytes = new byte[count];
+    new java.security.SecureRandom().nextBytes(bytes);
+    return bytes;
+  }
+
+  /** Lets the provider answer with state until the plan is clean. Returns code and report. */
+  private String generate(Adoption adoption, Item item, String state) throws Exception {
+    var redactor = new Redactor();
+    redactor.learn(item.source);
+    var discovery = new Discovery(adoption, null, () -> "", redactor, json("{}"));
+    discovery.items.put(item.address(), item);
+    var generator =
+        new Generator(discovery, adoption, json(SHOP), redactor, json(MODELLED), json("{}"));
+    var plan =
+        json(
+            """
+            {"resource_changes": [{"address": "%s", "change": {"importing": {"id": "1"},
+              "actions": ["no-op"], "before": %s, "after": %s}}]}"""
+                .formatted(item.address(), state, state));
+    for (int i = 0; !generator.settle(plan); i++) assertTrue(i < 8, "no end");
+    generator.write(dir);
+    return Files.readString(dir.resolve(item.file)) + generator.report("Plan", Set.of());
+  }
+
+  private static Item shop(String source) {
+    return new Item("clients.tf", "keycloak_openid_client", "shop", "acme/1", "client shop")
+        .with("client_id", "shop")
+        .from("client", json(source));
+  }
+
+  @Test
+  void secretsByValueAreNamedAndLeftOut() throws Exception {
+    var item =
+        shop(
+            """
+            {"clientId": "shop", "baseUrl": "https://shop.example.test/?token=%s",
+             "attributes": {"legacy": "%s", "color": "turquoise"}}"""
+                .formatted(RANDOM, RANDOM + "0"));
+    String text =
+        generate(
+            adoption(LOCAL),
+            item,
+            "{\"client_id\": \"shop\", \"base_url\": \"https://shop.example.test/?token=%s\"}"
+                .formatted(RANDOM));
+    assertFalse(text.contains(RANDOM), "a secret was written");
+    assertTrue(text.contains("ignore_changes = [base_url"), text);
+    assertTrue(text.contains("\"color\" = \"turquoise\""), text);
+    assertTrue(text.contains("client shop: base_url ("), text);
+    assertTrue(text.contains("Its value is in the encrypted state only"), text);
+    assertTrue(text.contains("client shop: attributes[\"legacy\"] ("), text);
+    assertTrue(text.contains("Its value is in neither the code nor the state"), text);
+  }
+
+  @Test
+  void anExceptionCoversOneSettingAndNothingElse() throws Exception {
+    String source = "{\"clientId\": \"shop\", \"attributes\": {\"release\": \"%s\"}}";
+    String state = "{\"client_id\": \"shop\"}";
+    String reader = "{\"env\": \"READER\"}";
+    String entry = "\"client shop: attributes[\\\"release\\\"]\"";
+    String text = generate(adoption(LOCAL, reader, entry), shop(source.formatted(RANDOM)), state);
+    assertTrue(text.contains("\"release\" = \"" + RANDOM + "\""), text);
+    String other = entry.replace("shop", "till");
+    text = generate(adoption(LOCAL, reader, other), shop(source.formatted(RANDOM)), state);
+    assertFalse(text.contains(RANDOM), text);
+    for (var bad : List.of("*", "client shop: *", "release", RANDOM, "client shop: " + RANDOM)) {
+      var problem =
+          assertThrows(
+              Problem.class, () -> adoption(LOCAL, reader, Settings.JSON.writeValueAsString(bad)));
+      assertFalse(problem.getMessage().contains(RANDOM), problem.getMessage());
+    }
+  }
+
+  @Test
+  void anUpdateThatCouldEraseSettingsIsBlocked() throws Exception {
+    var item =
+        new Item("identity.tf", "keycloak_custom_identity_provider_mapper", "site", "1", "mapper")
+            .with("name", "site")
+            .from(
+                "idpMapper",
+                json("{\"name\": \"site\", \"config\": {\"attribute.value\": \"north\"}}"));
+    String text = generate(adoption(LOCAL), item, "{\"name\": \"site\"}");
+    assertTrue(text.contains("ignore_changes = all"), text);
+    assertTrue(text.contains("\"attribute.value\" = \"north\""), text);
+    assertTrue(text.contains("_mapper.site`: config[\"attribute.value\"]"), text);
+    // Clients keep what an update does not mention, so they need no such protection.
+    text = generate(adoption(LOCAL), shop("{\"clientId\": \"shop\"}"), "{\"client_id\": \"shop\"}");
+    assertFalse(text.contains("ignore_changes"), text);
   }
 }
