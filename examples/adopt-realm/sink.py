@@ -1,7 +1,7 @@
 """Receives what Keycloak sends to its mail server, directory and partner login.
 
 Keycloak never shows a stored secret again. The only way to know which one it holds is to let it
-use the secret, so these three servers accept a connection and remember what arrived.
+use the secret, so these three servers answer just enough and remember what arrived.
 """
 
 import base64
@@ -35,8 +35,9 @@ class Sink:
         for name, talk in (("smtp", self.smtp), ("ldap", self.ldap), ("http", self.http)):
             methods = {"handle": lambda connection, talk=talk: talk(connection), "timeout": 10}
             handler = type(name, (socketserver.StreamRequestHandler,), methods)
-            server = socketserver.ThreadingTCPServer((address(), 0), handler)
-            server.daemon_threads = True
+            # The default queue of 5 waiting connections overflows when Keycloak is busy.
+            options = {"daemon_threads": True, "request_queue_size": 128}
+            server = type(name, (socketserver.ThreadingTCPServer,), options)((address(), 0), handler)
             self.port[name] = server.server_address[1]
             threading.Thread(target=server.serve_forever, daemon=True).start()
 
@@ -63,8 +64,24 @@ class Sink:
                 say(b"250 ok")
 
     def ldap(self, connection):
-        # A simple bind carries the password as it is. No answer is needed.
-        self.received["ldap"] = connection.request.recv(4096)
+        """An empty directory. Keycloak looks up every user here and fails if it gets no answer."""
+        read = connection.rfile.read
+        while len(head := read(2)) == 2:
+            length = head[1]
+            if length > 127:
+                length = int.from_bytes(read(length - 128), "big")
+            message = read(length)
+            # A message is its number, the operation and possibly controls.
+            number, operation = message[:2 + message[1]], message[2 + message[1]]
+            if operation == 0x60:
+                # A simple bind carries the password as it is.
+                self.received["ldap"] = message
+            answer = {0x60: 0x61, 0x63: 0x65}.get(operation)
+            if answer is None:
+                return
+            # Success, with neither a name nor a text. For a search it ends the empty result.
+            body = number + bytes([answer, 7, 0x0A, 1, 0, 4, 0, 4, 0])
+            connection.wfile.write(bytes([0x30, len(body)]) + body)
 
     def http(self, connection):
         length = 0
