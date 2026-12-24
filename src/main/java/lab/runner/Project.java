@@ -10,6 +10,9 @@ final class Project {
   static final String MANIFEST = "adopt.json";
   static final String PLAN = "adoption.tfplan";
   private static final String ENCRYPTION = "encryption.tf";
+  private static final Pattern RESOURCE =
+      Pattern.compile("^\\s*resource\\s+\"([^\"]+)\"\\s+\"([^\"]+)\"");
+  private static final Pattern IGNORED = Pattern.compile("\\bignore_changes\\s*=\\s*all\\b");
   private static final Pattern SETTINGS =
       Pattern.compile("(?m)(^|[\\s{;\"])(encryption|backend|cloud)\"?\\s*[\"{:=]");
 
@@ -209,6 +212,22 @@ final class Project {
           throw Problem.input(name + " contains an encryption or backend block. Nothing was run");
       }
     }
+  }
+
+  /** Addresses of objects whose code OpenTofu ignores, so that no edit seems to have worked. */
+  static SortedSet<String> untouchable(Path directory) throws IOException {
+    var found = new TreeSet<String>();
+    try (var files = Files.list(directory)) {
+      for (var file : files.filter(each -> each.toString().endsWith(".tf")).toList()) {
+        String address = null;
+        for (var line : Files.readAllLines(file)) {
+          var head = RESOURCE.matcher(line);
+          if (head.find()) address = head.group(1) + "." + head.group(2);
+          if (address != null && IGNORED.matcher(withoutStrings(line)).find()) found.add(address);
+        }
+      }
+    }
+    return found;
   }
 
   // Descriptions may use these words. Labels such as backend "local" keep their opening quote.

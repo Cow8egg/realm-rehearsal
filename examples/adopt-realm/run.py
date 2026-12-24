@@ -524,10 +524,20 @@ def manage(run, kc, sink, project, secret, text):
     print("Changed one setting of a client, client scope, role, group and login text that each hold a "
           "pasted secret. Keycloak still has every secret.")
 
-    # Objects that an update could damage. First a change that must not get through.
+    # Objects that an update could damage. First edits that must not get through, nor seem to.
+    before = snapshot(kc)
+    mapper = "keycloak_custom_identity_provider_mapper"
     edit("keycloak_realm", "realm", r"display_name +=.*", 'display_name = "Too early"')
-    run.tool("tofu", project, "plan")
+    edit(mapper, "partner_site", r"name +=.*", 'name = "Too early"')
+    for step in (["plan"], ["apply", "--allow-changes"]):
+        shown = run.tool("tofu", project, *step)
+        line = next((line for line in shown.splitlines() if "protected objects ignore edits" in line), "")
+        require("keycloak_realm.realm" in line and mapper + ".partner_site" in line, "ignored edits were not named")
+        require("Too early" not in shown, "a value was printed")
+    require(snapshot(kc) == before, "an edit of a protected object got through")
+    print(line)
     edit("keycloak_realm", "realm", r"display_name +=.*", 'display_name = "Acme"')
+    edit(mapper, "partner_site", r"name +=.*", 'name = "site"')
     before = snapshot(kc)
     given = {"reporting": "realm attribute", "contract": "partner mapper"}
     for name, kind in given.items():
@@ -552,7 +562,8 @@ def manage(run, kc, sink, project, secret, text):
     shown = run.tool("tofu", project, "plan", wanted=1)
     require("0 to add" in shown and "0 to destroy, 0 to replace" in shown, "unexpected plan: " + shown)
     run.tool("tofu", project, "apply", "--allow-changes")
-    run.tool("tofu", project, "plan")
+    shown = run.tool("tofu", project, "plan")
+    require("protected" not in shown, "objects are still called protected")
     untouched(before, "taking objects over")
     holds(stored(), places, "taking over damaged the stored secret")
     print(f"Took over {count} objects that adoption had protected, as their comments say. Nothing was lost.")

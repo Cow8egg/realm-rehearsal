@@ -313,11 +313,11 @@ final class Adopt {
         tofu.run("plan", "-input=false", "-no-color", "-parallelism=8", "-out=" + Project.PLAN),
         "tofu plan");
     Project.checkEncrypted(directory.resolve(Project.PLAN));
-    return describe(tofu) || changesOnlySeen ? 1 : 0;
+    return describe(directory, tofu) || changesOnlySeen ? 1 : 0;
   }
 
   /** Prints addresses and attribute names, never values. Returns whether anything would change. */
-  private boolean describe(Tofu tofu) throws Exception {
+  private boolean describe(Path directory, Tofu tofu) throws Exception {
     var shown = tofu.run("show", "-json", Project.PLAN);
     succeed(shown, "tofu show");
     int imports = 0;
@@ -381,6 +381,14 @@ final class Adopt {
         count.getOrDefault("update", 0),
         count.getOrDefault("delete", 0),
         count.getOrDefault("delete+create", 0) + count.getOrDefault("create+delete", 0));
+    var fixed = Project.untouchable(directory);
+    if (!fixed.isEmpty())
+      System.out.println(
+          redactor.shown(
+              fixed.size()
+                  + (fixed.size() == 1 ? " protected object ignores" : " protected objects ignore")
+                  + " edits in the code until taken over, see REPORT.md: "
+                  + String.join(", ", fixed)));
     changesOnlySeen = outside && count.isEmpty();
     return !count.isEmpty();
   }
@@ -390,7 +398,7 @@ final class Adopt {
     var plan = directory.resolve(Project.PLAN);
     if (!Files.exists(plan)) throw Problem.input("Run ./lab tofu " + directory + " plan first");
     Project.checkEncrypted(plan);
-    boolean differs = describe(session.tofu());
+    boolean differs = describe(directory, session.tofu());
     if (differs && !changes)
       throw Problem.input(
           "This plan changes the realm. Repeat with --allow-changes if you mean it");

@@ -67,7 +67,7 @@ In the test realm the objects left out are an imported signing key, a captcha se
 
 An update by the provider replaces some objects as a whole. If you renamed an identity provider mapper right after a plain import, its settings would be erased. Measured with provider 5.12.0, the same happens to realm attributes and brute force protection, to custom settings of identity providers, and to the cache policy of a user directory. Clients, client scopes, roles and groups keep what an update does not mention.
 
-Objects at risk therefore get `ignore_changes = all`. Nothing you edit there reaches Keycloak until you take the object over:
+Objects at risk therefore get `ignore_changes = all`. Nothing you edit there reaches Keycloak until you take the object over, and `./lab tofu` names these objects at every `plan` and `apply`:
 
 1. Do what the comment above `ignore_changes` says. Either delete the block or replace `all` with the given list.
 2. If the comment names settings that could be erased, add them first, a secret as a variable marked `sensitive`. It then enters the encrypted state.

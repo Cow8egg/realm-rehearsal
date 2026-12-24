@@ -350,4 +350,27 @@ class AdoptTest {
     text = generate(adoption(LOCAL), shop("{\"clientId\": \"shop\"}"), "{\"client_id\": \"shop\"}");
     assertFalse(text.contains("ignore_changes"), text);
   }
+
+  @Test
+  void protectedObjectsAreNamedUntilTakenOver() throws Exception {
+    String code =
+        """
+        resource "keycloak_realm" "realm" {
+          # ignore_changes = all
+          lifecycle {
+            ignore_changes = %s
+          }
+        }
+        resource "keycloak_role" "clerk" {
+          description = "ignore_changes = all"
+          lifecycle {
+            ignore_changes = [description]
+          }
+        }
+        """;
+    Files.writeString(dir.resolve("realm.tf"), code.formatted("all"));
+    assertEquals(Set.of("keycloak_realm.realm"), Project.untouchable(dir));
+    Files.writeString(dir.resolve("realm.tf"), code.formatted("[smtp_server]"));
+    assertEquals(Set.of(), Project.untouchable(dir));
+  }
 }
