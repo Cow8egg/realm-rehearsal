@@ -373,4 +373,13 @@ class AdoptTest {
     Files.writeString(dir.resolve("realm.tf"), code.formatted("[smtp_server]"));
     assertEquals(Set.of(), Project.untouchable(dir));
   }
+
+  @Test
+  void longStringsInTheCodeAreSkippedWhole() {
+    String text = "x\\n\\\"y".repeat(50_000);
+    assertEquals(
+        "a = \"\"\nb = \"\" \nc = \"open\nbackend \"\" {",
+        Project.withoutStrings(
+            "a = \"" + text + "\"\nb = \"#\" # note\nc = \"open\nbackend \"local\" {"));
+  }
 }

@@ -75,6 +75,26 @@ class DetectorTest {
     found("jwks", "{\"kty\": \"oct\", \"kid\": \"1\", \"k\": \"" + sign + "\"}", sign);
   }
 
+  /** Certificate chains and long texts must not depend on how deep the stack may grow. */
+  @Test
+  void longTextsAreSearchedCompletely() throws Exception {
+    String token = "ghp" + "_" + random(36, LETTERS + DIGITS);
+    String end = " " + token;
+    found("note", random(200_000, LETTERS + DIGITS + "+/") + end, token);
+    found("note", (random(64, LETTERS + DIGITS + "+/") + "\n").repeat(3000) + end, token);
+    found("note", "word ".repeat(40_000) + end, token);
+    found("note", "-----BEGIN " + "A ".repeat(100_000) + end, token);
+    found("note", "data:image/png" + ";a=b".repeat(50_000) + end, token);
+    found("note", "https://example.test/?a=b" + "&a=b".repeat(50_000) + end, token);
+    String signed = url("{\"alg\":\"HS256\"}") + ".".repeat(2) + "x" + ".x".repeat(50_000);
+    found("note", signed + end, token);
+    var generator = KeyPairGenerator.getInstance("RSA");
+    generator.initialize(4096);
+    var key = generator.generateKeyPair().getPrivate().getEncoded();
+    String wrapped = base64(key).replaceAll("(.{64})", "$1\n");
+    found("note", wrapped, wrapped.substring(0, 1000));
+  }
+
   @Test
   void addressesWithLoginsAreFound() {
     String word = "pw" + random(8, SMALL) + random(2, DIGITS);

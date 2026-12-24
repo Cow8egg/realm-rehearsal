@@ -19,11 +19,12 @@ final class Detector {
 
   private record Format(String kind, Pattern pattern) {}
 
+  // Java repeats a group by recursion, so in all patterns only single characters repeat freely.
   private static final List<Format> FORMATS =
       List.of(
           format("private key", "-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\\s\\S]*"),
           format("private key", "\\bAGE-SECRET-KEY-1[0-9A-Z]{20,}"),
-          format("signed token", "\\beyJ[\\w-]{8,}\\.[\\w-]*\\.[\\w-]*(?:\\.[\\w-]+)*"),
+          format("signed token", "\\beyJ[\\w-]{8,}\\.[\\w-]*\\.[\\w-]*(?:\\.[\\w-]+){0,9}"),
           format("GitHub token", "\\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\\w{20,})"),
           format(
               "GitLab token",
@@ -64,15 +65,16 @@ final class Detector {
       Pattern.compile("(?i)(\\$\\{|\\{|%7b|<|\\$\\(|\\*{3}|x{4,}|\\.{3}).*");
   private static final Pattern PUBLIC =
       Pattern.compile(
-          "-----BEGIN ((?:(?!PRIVATE)[A-Z0-9 ])+)-----[^-]*-----END \\1-----"
+          "-----BEGIN ((?:(?!PRIVATE)[A-Z0-9 ]){1,60})-----[^-]*-----END \\1-----"
               + "|\\b(?:ssh-(?:rsa|dss|ed25519)|ecdsa-sha2-[a-z0-9-]+|sk-[a-z0-9@.-]+openssh\\.com)"
               + "\\s+[A-Za-z0-9+/=]+"
-              + "|data:(?:image|font|audio|video)/[a-z0-9.+-]+(?:;[a-z0-9=-]+)*;base64,[\\w+/=]+"
+              + "|data:(?:image|font|audio|video)/[a-z0-9.+-]+(?:;[a-z0-9=-]+){0,9};base64,[\\w+/=]+"
               + "|\\b[\\w-]+\\.apps\\.googleusercontent\\.com"
               + "|\\b[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}\\b"
               + "|\\b(?:sha(?:1|224|256|384|512)|md5)[-:=][\\w+/=-]{20,}");
   private static final Pattern RUN = Pattern.compile("[A-Za-z0-9+/_=-]{16,}");
-  private static final Pattern DER = Pattern.compile("(?:[A-Za-z0-9+/_-]\\s*){56,}={0,2}");
+  private static final Pattern DER =
+      Pattern.compile("[A-Za-z0-9+/_-][A-Za-z0-9+/_\\s-]{55,}={0,2}");
   private static final Pattern PASSWORD =
       Pattern.compile("(?<![^\\s\"'=:,;])[A-Za-z0-9!@#$%^&*?~+=_.-]{10,64}(?![^\\s\"',;])");
   private static final Pattern PART =
@@ -201,7 +203,8 @@ final class Detector {
     int from = 0;
     var match = DER.matcher(value);
     while (match.find()) {
-      String kind = der(match.group().replaceAll("\\s", ""));
+      String text = match.group().replaceAll("\\s", "");
+      String kind = text.length() < 56 ? null : der(text);
       if (kind == null) continue;
       if (kind.equals("private key")) found.add(new Finding(kind, match.group()));
       rest.append(value, from, match.start()).append(' ');

@@ -231,8 +231,20 @@ final class Project {
   }
 
   // Descriptions may use these words. Labels such as backend "local" keep their opening quote.
-  private static String withoutStrings(String code) {
-    return code.replaceAll("\"(\\\\.|[^\"\\\\\\n])*\"", "\"\"").replaceAll("(?m)#.*$", "");
+  static String withoutStrings(String code) {
+    var rest = new StringBuilder();
+    for (int i = 0; i < code.length(); i++) {
+      rest.append(code.charAt(i));
+      if (code.charAt(i) != '"') continue;
+      int end = i + 1;
+      while (end < code.length() && code.charAt(end) != '"' && code.charAt(end) != '\n')
+        end += code.startsWith("\\", end) && !code.startsWith("\n", end + 1) ? 2 : 1;
+      if (end < code.length() && code.charAt(end) == '"') {
+        rest.append('"');
+        i = end;
+      }
+    }
+    return rest.toString().replaceAll("(?m)#.*$", "");
   }
 
   /** A last look at what OpenTofu wrote. Encrypted files carry this key and no resources. */
